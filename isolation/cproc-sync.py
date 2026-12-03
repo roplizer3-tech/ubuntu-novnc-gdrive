@@ -163,6 +163,10 @@ def sync_once(boot_time):
         selected = "\n\n".join(blocks[:vcpus]) + "\n"
         atomic_write(os.path.join(CPROC_DIR, "cpuinfo"), selected)
 
+    atomic_write(os.path.join(CPROC_DIR, "cpu_count"), f"{vcpus}\n")
+    cpu_online = "0\n" if vcpus <= 1 else f"0-{vcpus - 1}\n"
+    atomic_write(os.path.join(CPROC_DIR, "cpu_online"), cpu_online)
+
     uptime = max(0.01, time.time() - boot_time)
     atomic_write(os.path.join(CPROC_DIR, "uptime"), f"{uptime:.2f} {uptime * vcpus:.2f}\n")
 

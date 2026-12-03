@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 
@@ -21,6 +23,9 @@ static const char *map_proc_path(const char *path) {
     }
     if (strcmp(path, "/proc/loadavg") == 0) {
         return "/run/cproc/loadavg";
+    }
+    if (strcmp(path, "/sys/devices/system/cpu/online") == 0) {
+        return "/run/cproc/cpu_online";
     }
     return NULL;
 }
@@ -173,4 +178,38 @@ FILE *fopen64(const char *pathname, const char *mode) {
     }
 
     return real_fopen64(pathname, mode);
+}
+
+int sched_getaffinity(pid_t pid, size_t cpusetsize, cpu_set_t *mask) {
+    static int (*real_sched_getaffinity)(pid_t, size_t, cpu_set_t *) = NULL;
+    static int (*real_open)(const char *, int, ...) = NULL;
+    if (!real_sched_getaffinity) {
+        real_sched_getaffinity = dlsym(RTLD_NEXT, "sched_getaffinity");
+    }
+    if (!real_open) {
+        real_open = dlsym(RTLD_NEXT, "open");
+    }
+
+    int rc = real_sched_getaffinity(pid, cpusetsize, mask);
+    if (rc != 0 || mask == NULL) {
+        return rc;
+    }
+
+    int fd = real_open("/run/cproc/cpu_count", O_RDONLY);
+    if (fd >= 0) {
+        char buf[32];
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = '\0';
+            int vcpus = atoi(buf);
+            if (vcpus > 0) {
+                CPU_ZERO_S(cpusetsize, mask);
+                for (int i = 0; i < vcpus && (size_t)i < cpusetsize * 8; i++) {
+                    CPU_SET_S(i, cpusetsize, mask);
+                }
+            }
+        }
+    }
+    return 0;
 }

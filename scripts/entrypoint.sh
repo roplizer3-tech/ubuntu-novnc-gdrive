@@ -24,7 +24,8 @@ if [ -z "$VNC_PASS" ]; then
   VNC_PASS="ubuntu1234"
   echo "[entrypoint] WARNING: VNC_PASSWORD not set; using default temporary password." >&2
 fi
-printf '%s\n' "$VNC_PASS" | /usr/bin/vncpasswd -f > /run/secrets/vncpasswd
+VNCPASSWD_BIN="$(command -v vncpasswd || command -v tigervncpasswd)"
+printf '%s\n' "$VNC_PASS" | "$VNCPASSWD_BIN" -f > /run/secrets/vncpasswd
 chmod 600 /run/secrets/vncpasswd
 
 cat > /run/secrets/backup.env <<EOF
