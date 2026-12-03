@@ -26,9 +26,13 @@ RUN printf '%s\n' \
     'path-include /usr/share/locale/ar*' \
     > /etc/dpkg/dpkg.cfg.d/01_nodoc
 
+# Block snapd in container and enable xtradeb PPA for native non-Snap Chromium/Firefox
+RUN printf 'Package: snapd\nPin: release a=*\nPin-Priority: -10\n' > /etc/apt/preferences.d/nosnap.pref
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    gnupg \
     unzip \
     tini \
     zstd \
@@ -53,6 +57,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
     iproute2 \
     net-tools \
+    && curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x82BB6851C64F6880" \
+       | gpg --dearmor -o /usr/share/keyrings/xtradeb.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/xtradeb.gpg] https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu noble main" \
+       > /etc/apt/sources.list.d/xtradeb-apps.list \
     && rm -rf /var/lib/apt/lists/*
 
 # Register a dummy systemd package so apt dependencies on systemd never fail or overwrite our systemctl simulator
