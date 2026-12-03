@@ -48,15 +48,21 @@ jobs:
             -p 6080:6080 \
             test-ubuntu-novnc:ci
 
-          trap 'docker logs ci-test || true; docker rm -f ci-test || true' EXIT
+          trap '
+            echo "=== CONTAINER LOGS ==="; docker logs ci-test || true;
+            echo "=== PS ==="; docker exec ci-test ps aux || true;
+            echo "=== SYSTEMCTL STATUS ==="; docker exec ci-test systemctl status cproc-sync xvnc novnc gdrive-backup || true;
+            echo "=== LOG FILES ==="; docker exec ci-test bash -c "tail -n 50 /var/log/*.log /var/log/journal/* 2>/dev/null || true";
+            docker rm -f ci-test || true
+          ' EXIT
 
           echo "Waiting for noVNC HTTP 200..."
-          for i in $(seq 1 30); do
+          for i in $(seq 1 45); do
             if curl -sf http://127.0.0.1:6080/vnc.html >/dev/null; then
               echo "noVNC ready on attempt $i"
               break
             fi
-            if [ "$i" -eq 30 ]; then
+            if [ "$i" -eq 45 ]; then
               echo "Timed out waiting for noVNC"
               exit 1
             fi

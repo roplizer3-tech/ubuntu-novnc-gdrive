@@ -11,4 +11,4 @@ if [ -f /run/secrets/runtime.env ]; then
 fi
 
 PORT="${PORT:-6080}"
-exec /usr/bin/websockify --web /system-init/novnc "$PORT" 127.0.0.1:5901
+exec /usr/bin/python3 -m websockify --web /system-init/novnc "$PORT" 127.0.0.1:5901
