@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+echo "[entrypoint] Booting container..."
 mkdir -p /run/secrets /run/cproc /persist
 chmod 700 /run/secrets
 chmod 755 /run/cproc
 
 # 1. Decode & isolate secrets in /run/secrets (chmod 600)
 if [ -n "${RCLONE_CONFIG_BASE64:-}" ]; then
+  echo "[entrypoint] Decoding RCLONE_CONFIG_BASE64..."
   printf '%s' "$RCLONE_CONFIG_BASE64" | base64 -d > /run/secrets/rclone.conf
   chmod 600 /run/secrets/rclone.conf
 elif [ -n "${GDRIVE_TOKEN:-}" ]; then
+  echo "[entrypoint] Writing rclone.conf from GDRIVE_TOKEN..."
   cat > /run/secrets/rclone.conf <<EOF
 [${GDRIVE_REMOTE:-gdrive}]
 type = drive
@@ -24,7 +27,11 @@ if [ -z "$VNC_PASS" ]; then
   VNC_PASS="ubuntu1234"
   echo "[entrypoint] WARNING: VNC_PASSWORD not set; using default temporary password." >&2
 fi
-VNCPASSWD_BIN="$(command -v vncpasswd || command -v tigervncpasswd)"
+VNCPASSWD_BIN="$(command -v vncpasswd || command -v tigervncpasswd || true)"
+if [ -z "$VNCPASSWD_BIN" ]; then
+  echo "[entrypoint] ERROR: vncpasswd/tigervncpasswd not found!" >&2
+  exit 1
+fi
 printf '%s\n' "$VNC_PASS" | "$VNCPASSWD_BIN" -f > /run/secrets/vncpasswd
 chmod 600 /run/secrets/vncpasswd
 
@@ -53,9 +60,11 @@ fi
 unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD VNC_PASS
 
 # 2. Restore /persist from Google Drive if available
+echo "[entrypoint] Checking Google Drive restore..."
 /system-init/scripts/gdrive-persist.sh restore || true
 
 # 3. Persist /usr first so apt/dpkg binaries and libraries survive restarts
+echo "[entrypoint] Linking /persist directories..."
 if [ ! -e /persist/usr ]; then
   cp -a /usr /persist/usr
 fi
@@ -137,6 +146,7 @@ for unit in /system-init/units/*.service; do
 done
 
 # 7. Start services via simulated systemd
+echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
 sleep 1
 /system-init/bin/systemctl start xvnc.service novnc.service gdrive-backup.service
@@ -150,6 +160,8 @@ for want in /etc/systemd/system/multi-user.target.wants/*.service; do
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done
+
+echo "[entrypoint] All services started."
 
 cleanup() {
   echo "[entrypoint] Caught shutdown signal; running final backup..."

@@ -38,6 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-numpy \
     tigervnc-standalone-server \
     tigervnc-common \
+    tigervnc-tools \
     openbox \
     tint2 \
     lxterminal \
