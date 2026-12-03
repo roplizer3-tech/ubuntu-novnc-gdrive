@@ -63,14 +63,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        > /etc/apt/sources.list.d/xtradeb-apps.list \
     && rm -rf /var/lib/apt/lists/*
 
-# Register a dummy systemd package so apt dependencies on systemd never fail or overwrite our systemctl simulator
+# Register a dummy systemd package so apt dependencies on systemd/udev never fail or overwrite our systemctl simulator
 RUN mkdir -p /tmp/dummy-systemd/DEBIAN && printf '%s\n' \
     'Package: systemd' \
     'Version: 255.4-99container' \
     'Section: admin' \
     'Priority: optional' \
     'Architecture: all' \
-    'Provides: systemd-sysv, systemd-timesyncd, systemd-resolved' \
+    'Provides: systemd-sysv, systemd-timesyncd, systemd-resolved, udev' \
     'Maintainer: container@local' \
     'Description: Simulated systemd package for container' \
     > /tmp/dummy-systemd/DEBIAN/control \
