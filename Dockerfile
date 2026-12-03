@@ -55,6 +55,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     net-tools \
     && rm -rf /var/lib/apt/lists/*
 
+# Register a dummy systemd package so apt dependencies on systemd never fail or overwrite our systemctl simulator
+RUN mkdir -p /tmp/dummy-systemd/DEBIAN && printf '%s\n' \
+    'Package: systemd' \
+    'Version: 255.4-99container' \
+    'Section: admin' \
+    'Priority: optional' \
+    'Architecture: all' \
+    'Provides: systemd-sysv, systemd-timesyncd' \
+    'Maintainer: container@local' \
+    'Description: Dummy systemd package for container with simulated systemctl' \
+    > /tmp/dummy-systemd/DEBIAN/control \
+    && dpkg-deb --build /tmp/dummy-systemd /tmp/dummy-systemd.deb \
+    && dpkg -i /tmp/dummy-systemd.deb \
+    && rm -rf /tmp/dummy-systemd /tmp/dummy-systemd.deb
+
 RUN mkdir -p /system-init/bin /system-init/lib /system-init/novnc /system-init/scripts /system-init/units /system-init/config/openbox /system-init/config/tint2
 
 # Install latest rclone binary
