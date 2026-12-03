@@ -86,7 +86,7 @@ COPY config/tint2/tint2rc /system-init/config/tint2/tint2rc
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN chmod +x /system-init/scripts/*.sh /system-init/scripts/*.py
+RUN chmod +x /system-init/scripts/*
 
 EXPOSE 6080
 
