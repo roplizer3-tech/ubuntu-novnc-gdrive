@@ -100,7 +100,7 @@ jobs:
           echo "Checking backup-now and archive contents..."
           docker exec ci-test bash -c 'echo "ci_persist_ok" > /root/ci_ok.txt && backup-now'
           test -f /tmp/ci-gdrive/ci-test.tar.zst
-          tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst | grep -q "root/ci_ok.txt"
+          tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./root/ci_ok.txt
           echo "All CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
