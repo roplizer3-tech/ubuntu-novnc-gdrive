@@ -1,0 +1,93 @@
+FROM ubuntu:24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY isolation/libcgroup_proc.c /build/libcgroup_proc.c
+RUN gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /build/libcgroup_proc.c -ldl
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Strip docs/manpages/extra locales to keep the image minimal
+RUN printf '%s\n' \
+    'path-exclude /usr/share/doc/*' \
+    'path-exclude /usr/share/man/*' \
+    'path-exclude /usr/share/info/*' \
+    'path-exclude /usr/share/lintian/*' \
+    'path-exclude /usr/share/locale/*' \
+    'path-include /usr/share/locale/en*' \
+    'path-include /usr/share/locale/ar*' \
+    > /etc/dpkg/dpkg.cfg.d/01_nodoc
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    unzip \
+    tini \
+    zstd \
+    tar \
+    python3 \
+    python3-websockify \
+    python3-numpy \
+    tigervnc-standalone-server \
+    tigervnc-common \
+    openbox \
+    tint2 \
+    lxterminal \
+    pcmanfm \
+    dbus-x11 \
+    x11-xserver-utils \
+    xclip \
+    fonts-dejavu-core \
+    sudo \
+    nano \
+    htop \
+    procps \
+    iproute2 \
+    net-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /system-init/bin /system-init/lib /system-init/novnc /system-init/scripts /system-init/units /system-init/config/openbox /system-init/config/tint2
+
+# Install latest rclone binary
+RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /tmp/rclone.zip \
+    && unzip -q /tmp/rclone.zip -d /tmp/rclone_extract \
+    && cp /tmp/rclone_extract/rclone-*-linux-amd64/rclone /system-init/bin/rclone \
+    && chmod +x /system-init/bin/rclone \
+    && rm -rf /tmp/rclone.zip /tmp/rclone_extract
+
+# Install noVNC v1.5.0
+RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o /tmp/novnc.tar.gz \
+    && tar -xzf /tmp/novnc.tar.gz -C /tmp \
+    && cp -a /tmp/noVNC-1.5.0/* /system-init/novnc/ \
+    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.5.0
+
+# Install docker-systemctl-replacement
+RUN curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/systemctl3.py -o /system-init/bin/systemctl \
+    && chmod +x /system-init/bin/systemctl \
+    && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
+
+COPY --from=builder /build/libcgroup_proc.so /system-init/lib/libcgroup_proc.so
+COPY isolation/cproc-sync.py /system-init/scripts/cproc-sync.py
+COPY scripts/gdrive-persist.sh /system-init/scripts/gdrive-persist.sh
+COPY scripts/xstartup /system-init/scripts/xstartup
+COPY scripts/start-xvnc.sh /system-init/scripts/start-xvnc.sh
+COPY scripts/start-novnc.sh /system-init/scripts/start-novnc.sh
+COPY scripts/entrypoint.sh /system-init/scripts/entrypoint.sh
+COPY config/openbox/menu.xml /system-init/config/openbox/menu.xml
+COPY config/tint2/tint2rc /system-init/config/tint2/tint2rc
+COPY novnc/index.html /system-init/novnc/index.html
+COPY systemd/units/*.service /system-init/units/
+
+RUN chmod +x /system-init/scripts/*.sh /system-init/scripts/*.py
+
+EXPOSE 6080
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/system-init/scripts/entrypoint.sh"]

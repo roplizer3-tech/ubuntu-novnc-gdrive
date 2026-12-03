@@ -1,0 +1,112 @@
+name: Build, Test, and Push Ubuntu noVNC GDrive
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-test-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image locally for CI smoke tests
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          load: true
+          tags: test-ubuntu-novnc:ci
+
+      - name: Run CI Smoke Tests (noVNC, systemd, resource & secret isolation, rclone backup)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ci-gdrive
+          cat > /tmp/ci-rclone.conf <<'EOF'
+          [local]
+          type = local
+          EOF
+          RCLONE_B64=$(base64 -w0 /tmp/ci-rclone.conf)
+
+          docker run -d --name ci-test \
+            --memory=512m --cpus=1 \
+            -v /tmp/ci-gdrive:/mnt/gdrive \
+            -e VNC_PASSWORD=citestpass \
+            -e BACKUP_NAME=ci-test \
+            -e GDRIVE_REMOTE=local \
+            -e GDRIVE_FOLDER=/mnt/gdrive \
+            -e RCLONE_CONFIG_BASE64="$RCLONE_B64" \
+            -e ISOLATE_RESOURCES=true \
+            -p 6080:6080 \
+            test-ubuntu-novnc:ci
+
+          trap 'docker logs ci-test || true; docker rm -f ci-test || true' EXIT
+
+          echo "Waiting for noVNC HTTP 200..."
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:6080/vnc.html >/dev/null; then
+              echo "noVNC ready on attempt $i"
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "Timed out waiting for noVNC"
+              exit 1
+            fi
+            sleep 1
+          done
+
+          echo "Checking simulated systemd services..."
+          for svc in cproc-sync xvnc novnc gdrive-backup; do
+            status=$(docker exec ci-test systemctl is-active "$svc")
+            echo "$svc -> $status"
+            [ "$status" = "active" ]
+          done
+
+          echo "Checking cgroup resource isolation..."
+          docker exec -e LD_PRELOAD=/system-init/lib/libcgroup_proc.so ci-test bash -c '
+            free -m
+            nproc
+            head -n 3 /proc/meminfo
+            cat /proc/uptime
+          '
+          MEM_KB=$(docker exec -e LD_PRELOAD=/system-init/lib/libcgroup_proc.so ci-test awk '/MemTotal:/ {print $2}' /proc/meminfo)
+          CPUS=$(docker exec -e LD_PRELOAD=/system-init/lib/libcgroup_proc.so ci-test nproc)
+          echo "Isolated MemTotal=${MEM_KB} kB, CPUs=${CPUS}"
+          [ "$MEM_KB" -le 550000 ]
+          [ "$CPUS" -eq 1 ]
+
+          echo "Checking secret isolation inside Openbox session..."
+          OPENBOX_ENV=$(docker exec ci-test bash -c 'pid=$(pgrep -f openbox | head -n1); tr "\0" "\n" < /proc/$pid/environ')
+          if echo "$OPENBOX_ENV" | grep -qE '^(VNC_PASSWORD|RCLONE_CONFIG_BASE64|GDRIVE_TOKEN)='; then
+            echo "ERROR: Secret leaked into Openbox environment!"
+            exit 1
+          fi
+          echo "Secret isolation verified."
+
+          echo "Checking backup-now and archive contents..."
+          docker exec ci-test bash -c 'echo "ci_persist_ok" > /root/ci_ok.txt && backup-now'
+          test -f /tmp/ci-gdrive/ci-test.tar.zst
+          tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst | grep -q "root/ci_ok.txt"
+          echo "All CI smoke tests passed!"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image to GHCR
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/ubuntu-novnc-gdrive:latest

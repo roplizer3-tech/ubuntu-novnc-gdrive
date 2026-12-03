@@ -1,0 +1,12 @@
+[Unit]
+Description=Cgroup Proc Resource Isolation Sync
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /system-init/scripts/cproc-sync.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

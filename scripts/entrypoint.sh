@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p /run/secrets /run/cproc /persist
+chmod 700 /run/secrets
+chmod 755 /run/cproc
+
+# 1. Decode & isolate secrets in /run/secrets (chmod 600)
+if [ -n "${RCLONE_CONFIG_BASE64:-}" ]; then
+  printf '%s' "$RCLONE_CONFIG_BASE64" | base64 -d > /run/secrets/rclone.conf
+  chmod 600 /run/secrets/rclone.conf
+elif [ -n "${GDRIVE_TOKEN:-}" ]; then
+  cat > /run/secrets/rclone.conf <<EOF
+[${GDRIVE_REMOTE:-gdrive}]
+type = drive
+scope = drive
+token = ${GDRIVE_TOKEN}
+EOF
+  chmod 600 /run/secrets/rclone.conf
+fi
+
+VNC_PASS="${VNC_PASSWORD:-}"
+if [ -z "$VNC_PASS" ]; then
+  VNC_PASS="ubuntu1234"
+  echo "[entrypoint] WARNING: VNC_PASSWORD not set; using default temporary password." >&2
+fi
+printf '%s\n' "$VNC_PASS" | /usr/bin/vncpasswd -f > /run/secrets/vncpasswd
+chmod 600 /run/secrets/vncpasswd
+
+cat > /run/secrets/backup.env <<EOF
+GDRIVE_REMOTE='${GDRIVE_REMOTE:-gdrive}'
+GDRIVE_FOLDER='${GDRIVE_FOLDER:-ubuntu-novnc-backups}'
+BACKUP_NAME='${BACKUP_NAME:-default}'
+BACKUP_INTERVAL='${BACKUP_INTERVAL:-10800}'
+EOF
+chmod 600 /run/secrets/backup.env
+
+cat > /run/secrets/runtime.env <<EOF
+VNC_RESOLUTION='${VNC_RESOLUTION:-1280x720}'
+VNC_FPS='${VNC_FPS:-60}'
+PORT='${PORT:-6080}'
+ISOLATE_RESOURCES='${ISOLATE_RESOURCES:-true}'
+EOF
+chmod 600 /run/secrets/runtime.env
+
+if [ -n "${TZ:-}" ] && [ -f "/usr/share/zoneinfo/${TZ}" ]; then
+  ln -sfn "/usr/share/zoneinfo/${TZ}" /etc/localtime
+  echo "$TZ" > /etc/timezone
+fi
+
+# Unset secrets from main environment before restoring/launching services
+unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD VNC_PASS
+
+# 2. Restore /persist from Google Drive if available
+/system-init/scripts/gdrive-persist.sh restore || true
+
+# 3. Persist /usr first so apt/dpkg binaries and libraries survive restarts
+if [ ! -e /persist/usr ]; then
+  cp -a /usr /persist/usr
+fi
+if [ ! -L /usr ]; then
+  mv /usr /usr.bak
+  /persist/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
+    --library-path /persist/usr/lib/x86_64-linux-gnu \
+    /persist/usr/bin/ln -sfn /persist/usr /usr
+  rm -rf /usr.bak
+fi
+
+# 4. Persist remaining user/system directories
+PERSIST_DIRS=(
+  "/root"
+  "/home"
+  "/opt"
+  "/var/lib/apt"
+  "/var/lib/dpkg"
+)
+
+for dir in "${PERSIST_DIRS[@]}"; do
+  target="/persist${dir}"
+  if [ ! -e "$target" ]; then
+    mkdir -p "$(dirname "$target")"
+    if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+      cp -a "$dir" "$target"
+    else
+      mkdir -p "$target"
+    fi
+  fi
+  if [ ! -L "$dir" ]; then
+    rm -rf "$dir"
+    mkdir -p "$(dirname "$dir")"
+    ln -sfn "$target" "$dir"
+  fi
+done
+
+# 5. Restore /etc from /persist/etc (excluding Docker-managed network/host files)
+if [ -d /persist/etc ]; then
+  tar -C /persist/etc --exclude=resolv.conf --exclude=hostname --exclude=hosts -cf - . \
+    | tar -C /etc -xf -
+fi
+
+# 6. Re-ensure system links, CLI helpers, resource isolation, and systemd units
+ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
+ln -sfn /system-init/bin/rclone /usr/local/bin/rclone
+
+cat > /usr/local/bin/backup-now <<'EOF'
+#!/usr/bin/env bash
+exec /system-init/scripts/gdrive-persist.sh backup
+EOF
+chmod +x /usr/local/bin/backup-now
+
+cat > /usr/local/bin/backup-status <<'EOF'
+#!/usr/bin/env bash
+exec /system-init/scripts/gdrive-persist.sh status
+EOF
+chmod +x /usr/local/bin/backup-status
+
+if [ "${ISOLATE_RESOURCES:-true}" = "true" ]; then
+  touch /run/cproc/enabled
+  cat > /etc/profile.d/cproc-isolation.sh <<'EOF'
+if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
+  export LD_PRELOAD=/system-init/lib/libcgroup_proc.so
+fi
+EOF
+  chmod 644 /etc/profile.d/cproc-isolation.sh
+else
+  rm -f /run/cproc/enabled /etc/profile.d/cproc-isolation.sh
+fi
+
+mkdir -p /etc/systemd/system/multi-user.target.wants
+for unit in /system-init/units/*.service; do
+  base="$(basename "$unit")"
+  if [ ! -f "/etc/systemd/system/${base}" ]; then
+    cp -a "$unit" "/etc/systemd/system/${base}"
+  fi
+  /system-init/bin/systemctl enable "$base" >/dev/null 2>&1 || true
+done
+
+# 7. Start services via simulated systemd
+/system-init/bin/systemctl start cproc-sync.service
+sleep 1
+/system-init/bin/systemctl start xvnc.service novnc.service gdrive-backup.service
+
+# Start any additional user-enabled units
+for want in /etc/systemd/system/multi-user.target.wants/*.service; do
+  [ -e "$want" ] || continue
+  unit_name="$(basename "$want")"
+  case "$unit_name" in
+    cproc-sync.service|xvnc.service|novnc.service|gdrive-backup.service) continue ;;
+    *) /system-init/bin/systemctl start "$unit_name" || true ;;
+  esac
+done
+
+cleanup() {
+  echo "[entrypoint] Caught shutdown signal; running final backup..."
+  /system-init/scripts/gdrive-persist.sh backup || true
+  /system-init/bin/systemctl stop novnc.service xvnc.service gdrive-backup.service cproc-sync.service || true
+  exit 0
+}
+trap cleanup TERM INT
+
+# 8. Watchdog loop
+while true; do
+  sleep 15 &
+  wait $! || true
+  for svc in cproc-sync.service xvnc.service novnc.service; do
+    if ! /system-init/bin/systemctl is-active "$svc" >/dev/null 2>&1; then
+      echo "[entrypoint] Service $svc stopped; restarting..."
+      /system-init/bin/systemctl start "$svc" || true
+    fi
+  done
+done

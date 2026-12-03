@@ -1,0 +1,12 @@
+[Unit]
+Description=TigerVNC Server and Openbox Session
+After=cproc-sync.service
+
+[Service]
+Type=simple
+ExecStart=/system-init/scripts/start-xvnc.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Google Drive Periodic Persistence Backup
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/system-init/scripts/gdrive-persist.sh daemon
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

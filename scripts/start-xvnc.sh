@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD || true
+
+if [ -f /run/secrets/runtime.env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . /run/secrets/runtime.env
+  set +a
+fi
+
+VNC_RESOLUTION="${VNC_RESOLUTION:-1280x720}"
+VNC_FPS="${VNC_FPS:-60}"
+
+rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 || true
+
+/usr/bin/Xvnc :1 \
+  -geometry "$VNC_RESOLUTION" \
+  -depth 24 \
+  -localhost yes \
+  -AlwaysShared=1 \
+  -AcceptSetDesktopSize=1 \
+  -FrameRate="$VNC_FPS" \
+  -CompareFB=1 \
+  -rfbauth /run/secrets/vncpasswd \
+  -rfbport 5901 \
+  -SecurityTypes VncAuth &
+XVNC_PID=$!
+
+for _ in $(seq 1 30); do
+  if [ -S /tmp/.X11-unix/X1 ]; then
+    break
+  fi
+  sleep 0.2
+done
+
+/system-init/scripts/xstartup &
+XSTARTUP_PID=$!
+
+trap 'kill "$XSTARTUP_PID" "$XVNC_PID" 2>/dev/null || true; exit 0' TERM INT
+
+wait "$XVNC_PID"

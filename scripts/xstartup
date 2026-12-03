@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD || true
+
+export DISPLAY=:1
+export HOME=/root
+export USER=root
+export XDG_RUNTIME_DIR=/tmp/runtime-root
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+
+if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
+  export LD_PRELOAD=/system-init/lib/libcgroup_proc.so
+fi
+
+if [ ! -f /root/.config/openbox/menu.xml ]; then
+  mkdir -p /root/.config/openbox
+  cp -a /system-init/config/openbox/menu.xml /root/.config/openbox/menu.xml
+fi
+
+if [ ! -f /root/.config/tint2/tint2rc ]; then
+  mkdir -p /root/.config/tint2
+  cp -a /system-init/config/tint2/tint2rc /root/.config/tint2/tint2rc
+fi
+
+xsetroot -solid "#1e1e2e" || true
+
+exec dbus-launch --exit-with-session bash -c 'tint2 & exec openbox-session'

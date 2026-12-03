@@ -1,0 +1,12 @@
+[Unit]
+Description=noVNC WebSocket Proxy
+After=xvnc.service
+
+[Service]
+Type=simple
+ExecStart=/system-init/scripts/start-novnc.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
