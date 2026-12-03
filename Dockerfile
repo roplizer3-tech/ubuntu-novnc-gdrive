@@ -62,9 +62,9 @@ RUN mkdir -p /tmp/dummy-systemd/DEBIAN && printf '%s\n' \
     'Section: admin' \
     'Priority: optional' \
     'Architecture: all' \
-    'Provides: systemd-sysv, systemd-timesyncd' \
+    'Provides: systemd-sysv, systemd-timesyncd, systemd-resolved' \
     'Maintainer: container@local' \
-    'Description: Dummy systemd package for container with simulated systemctl' \
+    'Description: Simulated systemd package for container' \
     > /tmp/dummy-systemd/DEBIAN/control \
     && dpkg-deb --build /tmp/dummy-systemd /tmp/dummy-systemd.deb \
     && dpkg -i /tmp/dummy-systemd.deb \
@@ -85,10 +85,16 @@ RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o
     && cp -a /tmp/noVNC-1.5.0/* /system-init/novnc/ \
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.5.0
 
-# Install docker-systemctl-replacement
+# Install full docker-systemctl-replacement (systemctl + journalctl) and tmpfiles/sysusers shims
 RUN curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/systemctl3.py -o /system-init/bin/systemctl \
-    && chmod +x /system-init/bin/systemctl \
-    && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
+    && curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/journalctl3.py -o /system-init/bin/journalctl \
+    && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-tmpfiles \
+    && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-sysusers \
+    && chmod +x /system-init/bin/systemctl /system-init/bin/journalctl /system-init/bin/systemd-tmpfiles /system-init/bin/systemd-sysusers \
+    && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
+    && ln -sfn /system-init/bin/journalctl /usr/bin/journalctl \
+    && ln -sfn /system-init/bin/systemd-tmpfiles /usr/bin/systemd-tmpfiles \
+    && ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers
 
 COPY --from=builder /build/libcgroup_proc.so /system-init/lib/libcgroup_proc.so
 COPY isolation/cproc-sync.py /system-init/scripts/cproc-sync.py
