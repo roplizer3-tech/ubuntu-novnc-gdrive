@@ -43,6 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tini \
     zstd \
     tar \
+    less \
     locales \
     git \
     jq \
@@ -131,7 +132,9 @@ RUN curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-repla
     && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-tmpfiles \
     && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-sysusers \
     && chmod +x /system-init/bin/systemctl /system-init/bin/journalctl /system-init/bin/systemd-tmpfiles /system-init/bin/systemd-sysusers \
+    && ln -sfn /system-init/bin/systemctl /system-init/bin/systemctl3.py \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
+    && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl3.py \
     && ln -sfn /system-init/bin/journalctl /usr/bin/journalctl \
     && ln -sfn /system-init/bin/systemd-tmpfiles /usr/bin/systemd-tmpfiles \
     && ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers

@@ -121,6 +121,7 @@ fi
 
 # 6. Re-ensure all simulated systemd tools, CLI helpers, resource isolation, and units
 ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
+ln -sfn /system-init/bin/systemctl /usr/bin/systemctl3.py
 ln -sfn /system-init/bin/journalctl /usr/bin/journalctl
 ln -sfn /system-init/bin/systemd-tmpfiles /usr/bin/systemd-tmpfiles
 ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers
