@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cmd="${1:-status}"
+case "$cmd" in
+  status)
+    tz="$(cat /etc/timezone 2>/dev/null || echo "UTC")"
+    local_t="$(date '+%a %Y-%m-%d %H:%M:%S %Z')"
+    utc_t="$(date -u '+%a %Y-%m-%d %H:%M:%S UTC')"
+    printf "               Local time: %s\n" "$local_t"
+    printf "           Universal time: %s\n" "$utc_t"
+    printf "                Time zone: %s\n" "$tz"
+    printf "System clock synchronized: yes\n"
+    ;;
+  list-timezones)
+    find /usr/share/zoneinfo -type f ! -path '*/posix/*' ! -path '*/right/*' \
+      | sed 's|^/usr/share/zoneinfo/||' | sort
+    ;;
+  set-timezone)
+    new_tz="${2:-}"
+    if [ -z "$new_tz" ] || [ ! -f "/usr/share/zoneinfo/${new_tz}" ]; then
+      echo "Invalid or missing timezone: ${new_tz}" >&2
+      exit 1
+    fi
+    ln -sfn "/usr/share/zoneinfo/${new_tz}" /etc/localtime
+    echo "$new_tz" > /etc/timezone
+    ;;
+  *)
+    echo "Usage: timedatectl [status|list-timezones|set-timezone <TZ>]" >&2
+    exit 1
+    ;;
+esac

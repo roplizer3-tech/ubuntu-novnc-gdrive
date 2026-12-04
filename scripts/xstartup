@@ -7,6 +7,7 @@ export DISPLAY=:1
 export HOME=/root
 export USER=root
 export XDG_RUNTIME_DIR=/tmp/runtime-root
+export GTK_THEME=Adwaita:dark
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
@@ -14,16 +15,53 @@ if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
   export LD_PRELOAD=/system-init/lib/libcgroup_proc.so
 fi
 
+# Seed user configs if missing so user customizations persist
 if [ ! -f /root/.config/openbox/menu.xml ]; then
   mkdir -p /root/.config/openbox
   cp -a /system-init/config/openbox/menu.xml /root/.config/openbox/menu.xml
 fi
-
+if [ ! -f /root/.config/openbox/rc.xml ]; then
+  mkdir -p /root/.config/openbox
+  cp -a /system-init/config/openbox/rc.xml /root/.config/openbox/rc.xml
+fi
 if [ ! -f /root/.config/tint2/tint2rc ]; then
   mkdir -p /root/.config/tint2
   cp -a /system-init/config/tint2/tint2rc /root/.config/tint2/tint2rc
 fi
+if [ ! -f /root/.config/pcmanfm/LXDE/desktop-items-0.conf ]; then
+  mkdir -p /root/.config/pcmanfm/LXDE
+  cp -a /system-init/config/pcmanfm/desktop-items-0.conf /root/.config/pcmanfm/LXDE/desktop-items-0.conf
+fi
+if [ ! -f /root/.config/libfm/libfm.conf ]; then
+  mkdir -p /root/.config/libfm
+  cp -a /system-init/config/libfm/libfm.conf /root/.config/libfm/libfm.conf
+fi
+if [ ! -f /root/.config/gtk-3.0/settings.ini ]; then
+  mkdir -p /root/.config/gtk-3.0
+  cp -a /system-init/config/gtk/settings.ini /root/.config/gtk-3.0/settings.ini
+fi
+if [ ! -f /root/.gtkrc-2.0 ]; then
+  cp -a /system-init/config/gtk/gtkrc-2.0 /root/.gtkrc-2.0
+fi
+if [ ! -f /root/.config/rofi/config.rasi ]; then
+  mkdir -p /root/.config/rofi
+  cp -a /system-init/config/rofi/config.rasi /root/.config/rofi/config.rasi
+fi
 
-xsetroot -solid "#1e1e2e" || true
+# Seed Desktop icons if /root/Desktop is missing or empty
+if [ ! -d /root/Desktop ] || [ -z "$(ls -A /root/Desktop 2>/dev/null)" ]; then
+  mkdir -p /root/Desktop
+  cp -a /system-init/config/desktop/*.desktop /root/Desktop/
+  chmod +x /root/Desktop/*.desktop
+fi
 
-exec dbus-launch --exit-with-session bash -c 'tint2 & exec openbox-session'
+# Keyboard layout: English (US) + Arabic (Alt+Shift toggle)
+setxkbmap -layout "us,ara" -option "grp:alt_shift_toggle" || true
+
+# Two-way clipboard sync between VNC client and X11
+autocutsel -fork || true
+autocutsel -selection PRIMARY -fork || true
+
+xsetroot -solid "#181825" || true
+
+exec dbus-launch --exit-with-session bash -c 'pcmanfm --desktop --profile LXDE & tint2 & exec openbox-session'

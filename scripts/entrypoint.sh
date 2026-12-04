@@ -46,6 +46,8 @@ chmod 600 /run/secrets/backup.env
 cat > /run/secrets/runtime.env <<EOF
 VNC_RESOLUTION='${VNC_RESOLUTION:-1280x720}'
 VNC_FPS='${VNC_FPS:-60}'
+VNC_QUALITY='${VNC_QUALITY:-7}'
+VNC_COMPRESSION='${VNC_COMPRESSION:-2}'
 PORT='${PORT:-6080}'
 ISOLATE_RESOURCES='${ISOLATE_RESOURCES:-true}'
 EOF
@@ -63,11 +65,20 @@ unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD VNC_PASS
 echo "[entrypoint] Checking Google Drive restore..."
 /system-init/scripts/gdrive-persist.sh restore || true
 
-# 3. Persist /usr first so apt/dpkg binaries and libraries survive restarts
+# 3. Persist /usr first with smart non-destructive upgrade merge
 echo "[entrypoint] Linking /persist directories..."
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.0')"
+PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
+
 if [ ! -e /persist/usr ]; then
   cp -a /usr /persist/usr
+  echo "$IMAGE_VER" > /persist/.image_version
+elif [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
+  echo "[entrypoint] Upgrading /persist/usr to ${IMAGE_VER} (non-destructive)..."
+  cp -an /usr/. /persist/usr/
+  echo "$IMAGE_VER" > /persist/.image_version
 fi
+
 if [ ! -L /usr ]; then
   mv /usr /usr.bak
   /persist/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
@@ -108,8 +119,14 @@ if [ -d /persist/etc ]; then
     | tar -C /etc -xf -
 fi
 
-# 6. Re-ensure system links, CLI helpers, resource isolation, and systemd units
+# 6. Re-ensure all simulated systemd tools, CLI helpers, resource isolation, and units
 ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
+ln -sfn /system-init/bin/journalctl /usr/bin/journalctl
+ln -sfn /system-init/bin/systemd-tmpfiles /usr/bin/systemd-tmpfiles
+ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers
+ln -sfn /system-init/bin/hostnamectl /usr/bin/hostnamectl
+ln -sfn /system-init/bin/timedatectl /usr/bin/timedatectl
+ln -sfn /system-init/bin/sys-status /usr/local/bin/sys-status
 ln -sfn /system-init/bin/rclone /usr/local/bin/rclone
 
 cat > /usr/local/bin/backup-now <<'EOF'
@@ -171,11 +188,13 @@ cleanup() {
 }
 trap cleanup TERM INT
 
-# 8. Watchdog loop
+# 8. Watchdog loop (monitors core + user-enabled services)
 while true; do
   sleep 15 &
   wait $! || true
-  for svc in cproc-sync.service xvnc.service novnc.service; do
+  for want in /etc/systemd/system/multi-user.target.wants/*.service; do
+    [ -e "$want" ] || continue
+    svc="$(basename "$want")"
     if ! /system-init/bin/systemctl is-active "$svc" >/dev/null 2>&1; then
       echo "[entrypoint] Service $svc stopped; restarting..."
       /system-init/bin/systemctl start "$svc" || true

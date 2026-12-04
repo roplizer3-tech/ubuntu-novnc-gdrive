@@ -18,11 +18,14 @@ rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 || true
 /usr/bin/Xvnc :1 \
   -geometry "$VNC_RESOLUTION" \
   -depth 24 \
+  -dpi 96 \
   -localhost yes \
   -AlwaysShared=1 \
   -AcceptSetDesktopSize=1 \
   -FrameRate="$VNC_FPS" \
   -CompareFB=1 \
+  -SendCutText=1 \
+  -AcceptCutText=1 \
   -rfbauth /run/secrets/vncpasswd \
   -rfbport 5901 \
   -SecurityTypes VncAuth &

@@ -11,4 +11,25 @@ if [ -f /run/secrets/runtime.env ]; then
 fi
 
 PORT="${PORT:-6080}"
-exec /usr/bin/python3 -m websockify --web /system-init/novnc "$PORT" 127.0.0.1:5901
+VNC_QUALITY="${VNC_QUALITY:-7}"
+VNC_COMPRESSION="${VNC_COMPRESSION:-2}"
+
+TARGET_URL="vnc.html?autoconnect=true&resize=remote&quality=${VNC_QUALITY}&compression=${VNC_COMPRESSION}&show_dot=true&reconnect=true&reconnect_delay=1500"
+cat > /system-init/novnc/index.html <<EOF
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Ubuntu Desktop - noVNC</title>
+  <meta http-equiv="refresh" content="0; url=${TARGET_URL}">
+  <script>
+    window.location.replace("${TARGET_URL}");
+  </script>
+</head>
+<body style="background:#11111b;color:#cdd6f4;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+  Redirecting to noVNC...
+</body>
+</html>
+EOF
+
+exec /usr/bin/python3 -m websockify --heartbeat=30 --web /system-init/novnc "$PORT" 127.0.0.1:5901

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cmd="${1:-status}"
+case "$cmd" in
+  status)
+    host="$(cat /etc/hostname 2>/dev/null || hostname)"
+    os_name="$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-Ubuntu 24.04 LTS}" || echo "Ubuntu 24.04 LTS")"
+    kernel="$(uname -r)"
+    arch="$(uname -m)"
+    printf " Static hostname: %s\n" "$host"
+    printf "  Virtualization: container\n"
+    printf "Operating System: %s\n" "$os_name"
+    printf "          Kernel: Linux %s\n" "$kernel"
+    printf "    Architecture: %s\n" "$arch"
+    ;;
+  hostname)
+    cat /etc/hostname 2>/dev/null || hostname
+    ;;
+  set-hostname)
+    new_host="${2:-}"
+    if [ -z "$new_host" ]; then
+      echo "Usage: hostnamectl set-hostname <name>" >&2
+      exit 1
+    fi
+    echo "$new_host" > /etc/hostname
+    hostname "$new_host" 2>/dev/null || true
+    ;;
+  *)
+    echo "Usage: hostnamectl [status|hostname|set-hostname <name>]" >&2
+    exit 1
+    ;;
+esac
