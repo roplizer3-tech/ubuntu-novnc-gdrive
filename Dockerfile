@@ -13,7 +13,9 @@ RUN gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /build/libcgroup_pro
 
 FROM ubuntu:24.04
 
-ENV DEBIAN_FRONTEND=noninteractive
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=en_US.UTF-8 \
+    LC_ALL=en_US.UTF-8
 
 # Strip docs/manpages/extra locales to keep the image minimal
 RUN printf '%s\n' \
@@ -32,36 +34,64 @@ RUN printf 'Package: snapd\nPin: release a=*\nPin-Priority: -10\n' > /etc/apt/pr
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    wget \
     gnupg \
     unzip \
+    zip \
+    xz-utils \
+    bzip2 \
     tini \
     zstd \
     tar \
-    python3 \
-    python3-websockify \
-    python3-numpy \
-    tigervnc-standalone-server \
-    tigervnc-common \
-    tigervnc-tools \
-    openbox \
-    tint2 \
-    lxterminal \
-    pcmanfm \
-    dbus-x11 \
-    x11-xserver-utils \
-    xclip \
-    fonts-dejavu-core \
+    locales \
+    git \
+    jq \
+    bash-completion \
+    file \
     sudo \
     nano \
     htop \
     procps \
     iproute2 \
     net-tools \
+    iputils-ping \
+    dnsutils \
+    openssh-client \
+    python3 \
+    python3-websockify \
+    python3-numpy \
+    tigervnc-standalone-server \
+    tigervnc-common \
+    tigervnc-tools \
+    autocutsel \
+    x11-xkb-utils \
+    x11-xserver-utils \
+    xclip \
+    dbus-x11 \
+    openbox \
+    tint2 \
+    pcmanfm \
+    gvfs \
+    rofi \
+    lxterminal \
+    mousepad \
+    gpicview \
+    xarchiver \
+    adwaita-icon-theme \
+    hicolor-icon-theme \
+    gnome-themes-extra \
+    gtk2-engines-murrine \
+    fonts-dejavu-core \
+    && sed -i 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/; s/# ar_EG.UTF-8 UTF-8/ar_EG.UTF-8 UTF-8/' /etc/locale.gen \
+    && locale-gen \
     && curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x82BB6851C64F6880" \
        | gpg --dearmor -o /usr/share/keyrings/xtradeb.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/xtradeb.gpg] https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu noble main" \
        > /etc/apt/sources.list.d/xtradeb-apps.list \
     && rm -rf /var/lib/apt/lists/*
+
+# Auto-configure Chromium --no-sandbox when user installs it via apt
+RUN mkdir -p /etc/chromium.d && printf 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --disable-dev-shm-usage"\n' > /etc/chromium.d/00-container-nosandbox
 
 # Register a dummy systemd package so apt dependencies on systemd/udev never fail or overwrite our systemctl simulator
 RUN mkdir -p /tmp/dummy-systemd/DEBIAN && printf '%s\n' \
@@ -78,7 +108,9 @@ RUN mkdir -p /tmp/dummy-systemd/DEBIAN && printf '%s\n' \
     && dpkg -i /tmp/dummy-systemd.deb \
     && rm -rf /tmp/dummy-systemd /tmp/dummy-systemd.deb
 
-RUN mkdir -p /system-init/bin /system-init/lib /system-init/novnc /system-init/scripts /system-init/units /system-init/config/openbox /system-init/config/tint2
+RUN mkdir -p /system-init/bin /system-init/lib /system-init/novnc /system-init/scripts /system-init/units \
+    /system-init/config/openbox /system-init/config/tint2 /system-init/config/pcmanfm \
+    /system-init/config/libfm /system-init/config/gtk /system-init/config/rofi /system-init/config/desktop
 
 # Install latest rclone binary
 RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /tmp/rclone.zip \
@@ -87,11 +119,11 @@ RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /t
     && chmod +x /system-init/bin/rclone \
     && rm -rf /tmp/rclone.zip /tmp/rclone_extract
 
-# Install noVNC v1.5.0
-RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o /tmp/novnc.tar.gz \
+# Install latest noVNC v1.7.0
+RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz -o /tmp/novnc.tar.gz \
     && tar -xzf /tmp/novnc.tar.gz -C /tmp \
-    && cp -a /tmp/noVNC-1.5.0/* /system-init/novnc/ \
-    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.5.0
+    && cp -a /tmp/noVNC-1.7.0/* /system-init/novnc/ \
+    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.7.0
 
 # Install full docker-systemctl-replacement (systemctl + journalctl) and tmpfiles/sysusers shims
 RUN curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/systemctl3.py -o /system-init/bin/systemctl \
@@ -111,12 +143,24 @@ COPY scripts/xstartup /system-init/scripts/xstartup
 COPY scripts/start-xvnc.sh /system-init/scripts/start-xvnc.sh
 COPY scripts/start-novnc.sh /system-init/scripts/start-novnc.sh
 COPY scripts/entrypoint.sh /system-init/scripts/entrypoint.sh
+COPY scripts/hostnamectl /system-init/bin/hostnamectl
+COPY scripts/timedatectl /system-init/bin/timedatectl
+COPY scripts/sys-status /system-init/bin/sys-status
 COPY config/openbox/menu.xml /system-init/config/openbox/menu.xml
+COPY config/openbox/rc.xml /system-init/config/openbox/rc.xml
 COPY config/tint2/tint2rc /system-init/config/tint2/tint2rc
+COPY config/pcmanfm/desktop-items-0.conf /system-init/config/pcmanfm/desktop-items-0.conf
+COPY config/libfm/libfm.conf /system-init/config/libfm/libfm.conf
+COPY config/gtk/settings.ini /system-init/config/gtk/settings.ini
+COPY config/gtk/gtkrc-2.0 /system-init/config/gtk/gtkrc-2.0
+COPY config/rofi/config.rasi /system-init/config/rofi/config.rasi
+COPY config/desktop/*.desktop /system-init/config/desktop/
+COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.desktop
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN chmod +x /system-init/scripts/*
+RUN echo "v2.0" > /system-init/.image_version \
+    && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/config/desktop/*.desktop
 
 EXPOSE 6080
 

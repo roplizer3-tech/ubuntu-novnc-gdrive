@@ -1,14 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu xmlns="http://openbox.org/3.4/menu">
   <menu id="root-menu" label="Ubuntu Minimal">
-    <item label="Terminal">
+    <item label="Applications (Alt+Space)">
+      <action name="Execute">
+        <command>rofi -show drun</command>
+      </action>
+    </item>
+    <separator />
+    <item label="Terminal (Ctrl+Alt+T)">
       <action name="Execute">
         <command>lxterminal</command>
       </action>
     </item>
-    <item label="File Manager">
+    <item label="File Manager (Super+E)">
       <action name="Execute">
         <command>pcmanfm</command>
+      </action>
+    </item>
+    <item label="Text Editor">
+      <action name="Execute">
+        <command>mousepad</command>
       </action>
     </item>
     <item label="System Monitor (htop)">
@@ -17,6 +28,11 @@
       </action>
     </item>
     <separator />
+    <item label="System Status">
+      <action name="Execute">
+        <command>lxterminal -e bash -c "sys-status; echo; read -p 'Press Enter to close...'"</command>
+      </action>
+    </item>
     <item label="Backup Now (Google Drive)">
       <action name="Execute">
         <command>lxterminal -e bash -c "backup-now; echo; read -p 'Press Enter to close...'"</command>

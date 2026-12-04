@@ -1,0 +1,54 @@
+configuration {
+    modi: "drun,run";
+    show-icons: true;
+    icon-theme: "Adwaita";
+    font: "DejaVu Sans 10";
+    display-drun: "Apps";
+    display-run: "Run";
+    drun-display-format: "{name}";
+}
+
+* {
+    bg: #1e1e2e;
+    bg-alt: #313244;
+    fg: #cdd6f4;
+    accent: #89b4fa;
+    background-color: @bg;
+    text-color: @fg;
+}
+
+window {
+    width: 480px;
+    border: 2px;
+    border-color: @accent;
+    border-radius: 8px;
+    padding: 10px;
+}
+
+inputbar {
+    background-color: @bg-alt;
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin: 0 0 8px 0;
+}
+
+listview {
+    lines: 8;
+    columns: 1;
+    fixed-height: false;
+}
+
+element {
+    padding: 6px 8px;
+    border-radius: 4px;
+}
+
+element selected {
+    background-color: @accent;
+    text-color: #11111b;
+}
+
+element-icon {
+    size: 22px;
+    margin: 0 8px 0 0;
+}

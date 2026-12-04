@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Applications
+Comment=Search and launch installed apps
+Exec=rofi -show drun
+Icon=view-app-grid-symbolic
+Terminal=false

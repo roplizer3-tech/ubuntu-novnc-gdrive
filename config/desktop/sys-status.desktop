@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=System Status
+Comment=Check container services, isolated resources, and backups
+Exec=lxterminal -e bash -c "sys-status; echo; read -p 'Press Enter to close...'"
+Icon=dialog-information
+Terminal=false

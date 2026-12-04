@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: Run CI Smoke Tests (noVNC, systemd, resource & secret isolation, rclone backup)
+      - name: Run CI Smoke Tests (v2.0: noVNC v1.7.0, Desktop Icons, systemd suite, isolation, rclone)
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
@@ -52,7 +52,6 @@ jobs:
             echo "=== CONTAINER LOGS ==="; docker logs ci-test || true;
             echo "=== PS ==="; docker exec ci-test ps aux || true;
             echo "=== SYSTEMCTL STATUS ==="; docker exec ci-test systemctl status cproc-sync xvnc novnc gdrive-backup || true;
-            echo "=== LOG FILES ==="; docker exec ci-test bash -c "tail -n 50 /var/log/*.log /var/log/journal/* 2>/dev/null || true";
             docker rm -f ci-test || true
           ' EXIT
 
@@ -69,20 +68,32 @@ jobs:
             sleep 1
           done
 
-          echo "Checking simulated systemd services..."
+          curl -sf http://127.0.0.1:6080/index.html | grep -q "show_dot=true"
+
+          echo "Checking simulated systemd suite..."
           for svc in cproc-sync xvnc novnc gdrive-backup; do
             status=$(docker exec ci-test systemctl is-active "$svc")
             echo "$svc -> $status"
             [ "$status" = "active" ]
           done
+          docker exec ci-test journalctl -u xvnc.service -n 5 >/dev/null
+          docker exec ci-test hostnamectl
+          docker exec ci-test timedatectl
+          docker exec ci-test sys-status >/dev/null
+
+          echo "Checking desktop icons, pcmanfm --desktop, autocutsel, and rofi..."
+          docker exec ci-test bash -c '
+            pgrep -f "pcmanfm --desktop" >/dev/null
+            pgrep -f "tint2" >/dev/null
+            pgrep -f "openbox" >/dev/null
+            pgrep -f "autocutsel" >/dev/null
+            command -v rofi >/dev/null
+            test -x /root/Desktop/terminal.desktop
+            test -x /root/Desktop/apps.desktop
+            test -x /root/Desktop/backup-now.desktop
+          '
 
           echo "Checking cgroup resource isolation..."
-          docker exec -e LD_PRELOAD=/system-init/lib/libcgroup_proc.so ci-test bash -c '
-            free -m
-            nproc
-            head -n 3 /proc/meminfo
-            cat /proc/uptime
-          '
           MEM_KB=$(docker exec -e LD_PRELOAD=/system-init/lib/libcgroup_proc.so ci-test awk '/MemTotal:/ {print $2}' /proc/meminfo)
           CPUS=$(docker exec -e LD_PRELOAD=/system-init/lib/libcgroup_proc.so ci-test nproc)
           echo "Isolated MemTotal=${MEM_KB} kB, CPUs=${CPUS}"
@@ -95,13 +106,12 @@ jobs:
             echo "ERROR: Secret leaked into Openbox environment!"
             exit 1
           fi
-          echo "Secret isolation verified."
 
           echo "Checking backup-now and archive contents..."
           docker exec ci-test bash -c 'echo "ci_persist_ok" > /root/ci_ok.txt && backup-now'
           test -f /tmp/ci-gdrive/ci-test.tar.zst
           tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./root/ci_ok.txt
-          echo "All CI smoke tests passed!"
+          echo "All v2.0 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

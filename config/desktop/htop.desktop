@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Comment=Open htop resource monitor
+Exec=lxterminal -e htop
+Icon=utilities-system-monitor
+Terminal=false

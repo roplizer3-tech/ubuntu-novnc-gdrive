@@ -1,6 +1,6 @@
 rounded = 0
 border_width = 0
-background_color = #181825 95
+background_color = #181825 96
 border_color = #313244 100
 
 rounded = 4
@@ -12,7 +12,7 @@ border_width = 0
 background_color = #45475a 100
 
 panel_items = LTSC
-panel_size = 100% 34
+panel_size = 100% 36
 panel_margin = 0 0
 panel_padding = 6 0 6
 panel_background_id = 1
@@ -22,11 +22,14 @@ panel_position = bottom center horizontal
 panel_layer = top
 panel_monitor = all
 
-launcher_padding = 4 2 6
+launcher_padding = 4 2 8
 launcher_background_id = 0
-launcher_icon_size = 20
+launcher_icon_size = 22
+launcher_icon_theme = Adwaita
+launcher_item_app = /usr/share/applications/rofi-apps.desktop
 launcher_item_app = /usr/share/applications/lxterminal.desktop
 launcher_item_app = /usr/share/applications/pcmanfm.desktop
+launcher_item_app = /usr/share/applications/org.xfce.mousepad.desktop
 
 taskbar_mode = single_desktop
 taskbar_padding = 4 2 4
@@ -35,7 +38,7 @@ taskbar_active_background_id = 0
 
 task_icon = 1
 task_text = 1
-task_maximum_size = 180 30
+task_maximum_size = 190 32
 task_padding = 6 2 6
 task_font = DejaVu Sans 9
 task_font_color = #cdd6f4 100
@@ -50,4 +53,4 @@ time2_font = DejaVu Sans 7
 clock_font_color = #cdd6f4 100
 clock_padding = 8 2
 clock_background_id = 0
-tooltip_show_timeout = 0.5
+tooltip_show_timeout = 0.4
