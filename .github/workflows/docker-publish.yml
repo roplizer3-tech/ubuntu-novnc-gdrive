@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: Run CI Smoke Tests (v2.0: noVNC v1.7.0, Desktop Icons, systemd suite, isolation, rclone)
+      - name: "Run CI Smoke Tests (v2.0 - noVNC v1.7.0, Desktop Icons, systemd suite, isolation, rclone)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
