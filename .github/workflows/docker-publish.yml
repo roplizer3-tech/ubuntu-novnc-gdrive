@@ -68,7 +68,8 @@ jobs:
             sleep 1
           done
 
-          curl -sI http://127.0.0.1:6080/ | grep -qi "location: /_novnc/vnc.html"
+          ROOT_HDR=$(curl -sI http://127.0.0.1:6080/)
+          echo "$ROOT_HDR" | grep -qi "location: /_novnc/vnc.html"
 
           echo "Checking simulated systemd suite..."
           for svc in cproc-sync xvnc novnc port-gateway gateway-nginx gdrive-backup; do
@@ -84,20 +85,27 @@ jobs:
           echo "Checking Port Gateway auth & dynamic routing..."
           CODE_UNAUTH=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/_proxy/)
           [ "$CODE_UNAUTH" = "401" ]
-          curl -sf -u admin:citestpass http://127.0.0.1:6080/_proxy/ | grep -q "Port Gateway"
+          PROXY_HTML=$(curl -sf -u admin:citestpass http://127.0.0.1:6080/_proxy/)
+          echo "$PROXY_HTML" | grep -q "Port Gateway"
 
           docker exec -d ci-test bash -c 'mkdir -p /tmp/demo && echo "DEMO_LOCAL_OK" > /tmp/demo/index.html && python3 -m http.server 9001 --directory /tmp/demo --bind 127.0.0.1'
           sleep 1
           docker exec ci-test route add demo 9001
-          curl -sI http://127.0.0.1:6080/demo | grep -qi "location: /demo/"
-          curl -sf http://127.0.0.1:6080/demo/ | grep -q "DEMO_LOCAL_OK"
+          sleep 1
+          DEMO_HDR=$(curl -sI http://127.0.0.1:6080/demo)
+          echo "$DEMO_HDR" | grep -qi "location: /demo/"
+          DEMO_BODY=$(curl -sf http://127.0.0.1:6080/demo/)
+          echo "$DEMO_BODY" | grep -q "DEMO_LOCAL_OK"
 
           docker exec ci-test route add secretapp 9001 --auth
+          sleep 1
           CODE_SEC_UNAUTH=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/secretapp/)
           [ "$CODE_SEC_UNAUTH" = "401" ]
-          curl -sf -u admin:citestpass http://127.0.0.1:6080/secretapp/ | grep -q "DEMO_LOCAL_OK"
+          SEC_BODY=$(curl -sf -u admin:citestpass http://127.0.0.1:6080/secretapp/)
+          echo "$SEC_BODY" | grep -q "DEMO_LOCAL_OK"
 
           docker exec ci-test route rm demo
+          sleep 1
           CODE_REMOVED=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/demo/)
           [ "$CODE_REMOVED" = "404" ]
 
