@@ -28,7 +28,7 @@ http {
         listen __PORT__;
 
         location = / {
-            return 302 /_novnc/vnc.html?path=_novnc/websockify&autoconnect=true&resize=remote&quality=__VNC_QUALITY__&compression=__VNC_COMPRESSION__&show_dot=true&reconnect=true&reconnect_delay=1500;
+            return 302 /_novnc/vnc.html?path=_novnc/websockify&autoconnect=true&resize=__VNC_RESIZE__&quality=__VNC_QUALITY__&compression=__VNC_COMPRESSION__&show_dot=true&reconnect=true&reconnect_delay=1500;
         }
 
         location = /vnc.html {

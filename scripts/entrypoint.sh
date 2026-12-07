@@ -58,9 +58,10 @@ chmod 600 /run/secrets/backup.env
 
 cat > /run/secrets/runtime.env <<EOF
 VNC_RESOLUTION='${VNC_RESOLUTION:-1280x720}'
-VNC_FPS='${VNC_FPS:-60}'
-VNC_QUALITY='${VNC_QUALITY:-7}'
+VNC_FPS='${VNC_FPS:-30}'
+VNC_QUALITY='${VNC_QUALITY:-6}'
 VNC_COMPRESSION='${VNC_COMPRESSION:-2}'
+VNC_RESIZE='${VNC_RESIZE:-scale}'
 PORT='${PORT:-6080}'
 ISOLATE_RESOURCES='${ISOLATE_RESOURCES:-true}'
 EXTRA_ROUTES='${EXTRA_ROUTES:-}'
@@ -81,7 +82,7 @@ echo "[entrypoint] Checking Google Drive restore..."
 
 # 3. Persist /usr first with smart non-destructive upgrade merge
 echo "[entrypoint] Linking /persist directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.1')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.2')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 
 if [ ! -e /persist/usr ]; then

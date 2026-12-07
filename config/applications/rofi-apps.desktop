@@ -3,6 +3,6 @@ Type=Application
 Name=Applications
 Comment=Launch installed applications
 Exec=rofi -show drun
-Icon=view-app-grid-symbolic
+Icon=applications-other
 Terminal=false
 Categories=System;

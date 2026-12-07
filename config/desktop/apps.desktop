@@ -3,5 +3,5 @@ Type=Application
 Name=Applications
 Comment=Search and launch installed apps
 Exec=rofi -show drun
-Icon=view-app-grid-symbolic
+Icon=applications-other
 Terminal=false

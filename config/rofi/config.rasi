@@ -1,7 +1,7 @@
 configuration {
     modi: "drun,run";
     show-icons: true;
-    icon-theme: "Adwaita";
+    icon-theme: "gnome";
     font: "DejaVu Sans 10";
     display-drun: "Apps";
     display-run: "Run";

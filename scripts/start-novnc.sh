@@ -10,10 +10,11 @@ if [ -f /run/secrets/runtime.env ]; then
   set +a
 fi
 
-VNC_QUALITY="${VNC_QUALITY:-7}"
+VNC_QUALITY="${VNC_QUALITY:-6}"
 VNC_COMPRESSION="${VNC_COMPRESSION:-2}"
+VNC_RESIZE="${VNC_RESIZE:-scale}"
 
-TARGET_URL="vnc.html?path=_novnc/websockify&autoconnect=true&resize=remote&quality=${VNC_QUALITY}&compression=${VNC_COMPRESSION}&show_dot=true&reconnect=true&reconnect_delay=1500"
+TARGET_URL="vnc.html?path=_novnc/websockify&autoconnect=true&resize=${VNC_RESIZE}&quality=${VNC_QUALITY}&compression=${VNC_COMPRESSION}&show_dot=true&reconnect=true&reconnect_delay=1500"
 cat > /system-init/novnc/index.html <<EOF
 <!DOCTYPE html>
 <html lang="en">

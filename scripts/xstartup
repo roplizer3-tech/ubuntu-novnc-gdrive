@@ -15,7 +15,7 @@ if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
   export LD_PRELOAD=/system-init/lib/libcgroup_proc.so
 fi
 
-# Seed user configs if missing so user customizations persist
+# Seed user configs if missing or outdated so fixes apply cleanly on upgrade
 if [ ! -f /root/.config/openbox/menu.xml ]; then
   mkdir -p /root/.config/openbox
   cp -a /system-init/config/openbox/menu.xml /root/.config/openbox/menu.xml
@@ -24,7 +24,7 @@ if [ ! -f /root/.config/openbox/rc.xml ] || ! grep -q 'context name="Close"' /ro
   mkdir -p /root/.config/openbox
   cp -a /system-init/config/openbox/rc.xml /root/.config/openbox/rc.xml
 fi
-if [ ! -f /root/.config/tint2/tint2rc ]; then
+if [ ! -f /root/.config/tint2/tint2rc ] || grep -q 'launcher_icon_theme = Adwaita' /root/.config/tint2/tint2rc 2>/dev/null; then
   mkdir -p /root/.config/tint2
   cp -a /system-init/config/tint2/tint2rc /root/.config/tint2/tint2rc
 fi
@@ -32,15 +32,15 @@ if [ ! -f /root/.config/pcmanfm/LXDE/desktop-items-0.conf ]; then
   mkdir -p /root/.config/pcmanfm/LXDE
   cp -a /system-init/config/pcmanfm/desktop-items-0.conf /root/.config/pcmanfm/LXDE/desktop-items-0.conf
 fi
-if [ ! -f /root/.config/libfm/libfm.conf ]; then
+if [ ! -f /root/.config/libfm/libfm.conf ] || ! grep -q 'quick_exec=1' /root/.config/libfm/libfm.conf 2>/dev/null; then
   mkdir -p /root/.config/libfm
   cp -a /system-init/config/libfm/libfm.conf /root/.config/libfm/libfm.conf
 fi
-if [ ! -f /root/.config/gtk-3.0/settings.ini ]; then
+if [ ! -f /root/.config/gtk-3.0/settings.ini ] || grep -q 'gtk-icon-theme-name=Adwaita' /root/.config/gtk-3.0/settings.ini 2>/dev/null; then
   mkdir -p /root/.config/gtk-3.0
   cp -a /system-init/config/gtk/settings.ini /root/.config/gtk-3.0/settings.ini
 fi
-if [ ! -f /root/.gtkrc-2.0 ]; then
+if [ ! -f /root/.gtkrc-2.0 ] || grep -q 'gtk-icon-theme-name="Adwaita"' /root/.gtkrc-2.0 2>/dev/null; then
   cp -a /system-init/config/gtk/gtkrc-2.0 /root/.gtkrc-2.0
 fi
 if [ ! -f /root/.config/rofi/config.rasi ]; then
@@ -48,11 +48,20 @@ if [ ! -f /root/.config/rofi/config.rasi ]; then
   cp -a /system-init/config/rofi/config.rasi /root/.config/rofi/config.rasi
 fi
 
-# Seed any missing Desktop icons (including newly added icons on upgrades)
+# Refresh GTK icon cache if available
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f /usr/share/icons/gnome 2>/dev/null || true
+
+# Seed any missing Desktop icons and refresh apps.desktop if it used symbolic icon
 mkdir -p /root/Desktop
 for f in /system-init/config/desktop/*.desktop; do
-  [ -f "/root/Desktop/$(basename "$f")" ] || cp -a "$f" /root/Desktop/
+  base="$(basename "$f")"
+  if [ ! -f "/root/Desktop/${base}" ]; then
+    cp -a "$f" /root/Desktop/
+  fi
 done
+if grep -q 'view-app-grid-symbolic' /root/Desktop/apps.desktop 2>/dev/null; then
+  cp -a /system-init/config/desktop/apps.desktop /root/Desktop/apps.desktop
+fi
 chmod +x /root/Desktop/*.desktop
 
 # Keyboard layout: English (US) + Arabic (Alt+Shift toggle)
@@ -64,4 +73,5 @@ autocutsel -selection PRIMARY -fork || true
 
 xsetroot -solid "#181825" || true
 
-exec dbus-launch --exit-with-session bash -c 'pcmanfm --desktop --profile LXDE & tint2 & exec openbox-session'
+(sleep 1; pcmanfm --desktop --profile LXDE & sleep 1; tint2 &) &
+exec openbox-session

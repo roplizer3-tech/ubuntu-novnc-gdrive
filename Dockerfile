@@ -79,6 +79,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     mousepad \
     gpicview \
     xarchiver \
+    librsvg2-common \
+    gnome-icon-theme \
+    tango-icon-theme \
     adwaita-icon-theme \
     hicolor-icon-theme \
     gnome-themes-extra \
@@ -122,11 +125,11 @@ RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /t
     && chmod +x /system-init/bin/rclone \
     && rm -rf /tmp/rclone.zip /tmp/rclone_extract
 
-# Install latest noVNC v1.7.0
-RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz -o /tmp/novnc.tar.gz \
+# Install rock-solid noVNC v1.5.0
+RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o /tmp/novnc.tar.gz \
     && tar -xzf /tmp/novnc.tar.gz -C /tmp \
-    && cp -a /tmp/noVNC-1.7.0/* /system-init/novnc/ \
-    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.7.0
+    && cp -a /tmp/noVNC-1.5.0/* /system-init/novnc/ \
+    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.5.0
 
 # Install full docker-systemctl-replacement (systemctl + journalctl) and tmpfiles/sysusers shims
 RUN curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/systemctl3.py -o /system-init/bin/systemctl \
@@ -168,7 +171,7 @@ COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.des
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN echo "v2.1" > /system-init/.image_version \
+RUN echo "v2.2" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop
 
 EXPOSE 6080

@@ -11,7 +11,7 @@ if [ -f /run/secrets/runtime.env ]; then
 fi
 
 VNC_RESOLUTION="${VNC_RESOLUTION:-1280x720}"
-VNC_FPS="${VNC_FPS:-60}"
+VNC_FPS="${VNC_FPS:-30}"
 
 rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 || true
 
@@ -20,10 +20,11 @@ rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 || true
   -depth 24 \
   -dpi 96 \
   -localhost yes \
-  -AlwaysShared=1 \
+  -AlwaysShared=0 \
+  -DisconnectClients=1 \
   -AcceptSetDesktopSize=1 \
   -FrameRate="$VNC_FPS" \
-  -CompareFB=1 \
+  -CompareFB=0 \
   -SendCutText=1 \
   -AcceptCutText=1 \
   -rfbauth /run/secrets/vncpasswd \
