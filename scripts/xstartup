@@ -73,5 +73,4 @@ autocutsel -selection PRIMARY -fork || true
 
 xsetroot -solid "#181825" || true
 
-(sleep 1; pcmanfm --desktop --profile LXDE & sleep 1; tint2 &) &
-exec openbox-session
+exec dbus-launch --exit-with-session bash -c '(sleep 1; pcmanfm --desktop --profile LXDE & sleep 2; tint2 &) & exec openbox-session'
