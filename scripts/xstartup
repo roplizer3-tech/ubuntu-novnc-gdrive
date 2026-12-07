@@ -20,7 +20,7 @@ if [ ! -f /root/.config/openbox/menu.xml ]; then
   mkdir -p /root/.config/openbox
   cp -a /system-init/config/openbox/menu.xml /root/.config/openbox/menu.xml
 fi
-if [ ! -f /root/.config/openbox/rc.xml ]; then
+if [ ! -f /root/.config/openbox/rc.xml ] || ! grep -q 'context name="Close"' /root/.config/openbox/rc.xml 2>/dev/null; then
   mkdir -p /root/.config/openbox
   cp -a /system-init/config/openbox/rc.xml /root/.config/openbox/rc.xml
 fi

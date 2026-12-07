@@ -3,10 +3,12 @@
 
 import math
 import os
+import re
 import time
 
 CPROC_DIR = "/run/cproc"
 BOOT_TIME_FILE = os.path.join(CPROC_DIR, ".boot_time")
+CPU_LINE_RE = re.compile(r"^cpu(\d+)\b")
 
 
 def read_str(path):
@@ -162,6 +164,16 @@ def sync_once(boot_time):
     if blocks:
         selected = "\n\n".join(blocks[:vcpus]) + "\n"
         atomic_write(os.path.join(CPROC_DIR, "cpuinfo"), selected)
+
+    raw_stat = read_str("/proc/stat")
+    if raw_stat:
+        filtered_stat = []
+        for line in raw_stat.splitlines():
+            m_cpu = CPU_LINE_RE.match(line)
+            if m_cpu and int(m_cpu.group(1)) >= vcpus:
+                continue
+            filtered_stat.append(line)
+        atomic_write(os.path.join(CPROC_DIR, "stat"), "\n".join(filtered_stat) + "\n")
 
     atomic_write(os.path.join(CPROC_DIR, "cpu_count"), f"{vcpus}\n")
     cpu_online = "0\n" if vcpus <= 1 else f"0-{vcpus - 1}\n"

@@ -19,6 +19,9 @@ static const char *map_proc_path(const char *path) {
     if (strcmp(path, "/proc/cpuinfo") == 0) {
         return "/run/cproc/cpuinfo";
     }
+    if (strcmp(path, "/proc/stat") == 0) {
+        return "/run/cproc/stat";
+    }
     if (strcmp(path, "/proc/uptime") == 0) {
         return "/run/cproc/uptime";
     }
