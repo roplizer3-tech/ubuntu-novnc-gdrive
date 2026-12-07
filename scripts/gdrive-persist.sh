@@ -86,8 +86,9 @@ do_backup() {
       | "$RCLONE_BIN" rcat --config "$RCLONE_CONF" \
           --buffer-size 4M --transfers 1 --drive-chunk-size 16M \
           "$REMOTE_TMP"
-    TAR_RC=${PIPESTATUS[0]}
-    RCLONE_RC=${PIPESTATUS[1]}
+    PIPE_RCS=("${PIPESTATUS[@]}")
+    TAR_RC="${PIPE_RCS[0]:-1}"
+    RCLONE_RC="${PIPE_RCS[1]:-1}"
     set -e
   else
     echo "[gdrive-persist] Streaming real-directory backup to '${REMOTE_ARCHIVE}'..."
@@ -110,8 +111,9 @@ do_backup() {
       | "$RCLONE_BIN" rcat --config "$RCLONE_CONF" \
           --buffer-size 4M --transfers 1 --drive-chunk-size 16M \
           "$REMOTE_TMP"
-    TAR_RC=${PIPESTATUS[0]}
-    RCLONE_RC=${PIPESTATUS[1]}
+    PIPE_RCS=("${PIPESTATUS[@]}")
+    TAR_RC="${PIPE_RCS[0]:-1}"
+    RCLONE_RC="${PIPE_RCS[1]:-1}"
     set -e
   fi
 
