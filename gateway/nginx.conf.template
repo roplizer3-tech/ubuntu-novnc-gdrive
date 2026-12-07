@@ -51,12 +51,11 @@ http {
         }
 
         location /_proxy/ {
-            auth_basic "Port Gateway (user: admin)";
-            auth_basic_user_file /run/gateway/htpasswd;
             proxy_pass http://127.0.0.1:6082/;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Gateway-Proxied 1;
         }
 
         include /etc/nginx/conf.d/routes.inc;

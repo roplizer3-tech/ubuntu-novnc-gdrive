@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v2.1 - Port Gateway, noVNC v1.7.0, Desktop Icons, systemd suite, isolation, rclone)"
+      - name: "Run CI Smoke Tests (v2.1 - Cookie Auth Port Gateway, noVNC v1.7.0, Desktop Icons, systemd suite, isolation, rclone)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
@@ -82,11 +82,19 @@ jobs:
           docker exec ci-test timedatectl
           docker exec ci-test sys-status >/dev/null
 
-          echo "Checking Port Gateway auth & dynamic routing..."
-          CODE_UNAUTH=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/_proxy/)
-          [ "$CODE_UNAUTH" = "401" ]
-          PROXY_HTML=$(curl -sf -u admin:citestpass http://127.0.0.1:6080/_proxy/)
-          echo "$PROXY_HTML" | grep -q "Port Gateway"
+          echo "Checking Port Gateway HTML login & cookie session auth..."
+          LOGIN_HTML=$(curl -sf http://127.0.0.1:6080/_proxy/)
+          echo "$LOGIN_HTML" | grep -q "Port Gateway Login"
+          CODE_API_UNAUTH=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/_proxy/api/routes)
+          [ "$CODE_API_UNAUTH" = "401" ]
+
+          curl -sf -c /tmp/cj -X POST -H "Content-Type: application/json" \
+            -d '{"password":"citestpass"}' \
+            http://127.0.0.1:6080/_proxy/login | grep -q '"ok": true'
+
+          DASH_HTML=$(curl -sf -b /tmp/cj http://127.0.0.1:6080/_proxy/)
+          echo "$DASH_HTML" | grep -q "Active Routes"
+          curl -sf -b /tmp/cj http://127.0.0.1:6080/_proxy/api/routes | grep -q '"routes"'
 
           docker exec -d ci-test bash -c 'mkdir -p /tmp/demo && echo "DEMO_LOCAL_OK" > /tmp/demo/index.html && python3 -m http.server 9001 --directory /tmp/demo --bind 127.0.0.1'
           sleep 1

@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Local Service Port Gateway Manager (Web UI, JSON API, and Nginx route renderer)."""
+"""Local Service Port Gateway Manager (Web UI with Cookie Auth, JSON API, and Nginx route renderer)."""
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
 import socket
 import subprocess
 import sys
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROUTES_JSON = "/etc/port-gateway/routes.json"
 ROUTES_INC = "/etc/nginx/conf.d/routes.inc"
@@ -20,6 +24,112 @@ NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 HOST_RE = re.compile(r"^[a-zA-Z0-9.-]{1,64}$")
 RESERVED_NAMES = {"_novnc", "_proxy", "vnc.html", "vnc_lite.html", "websockify"}
 DISALLOWED_PORTS = {6080, 6081, 6082}
+
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Port Gateway Login</title>
+  <style>
+    :root {
+      --bg: #11111b;
+      --surface: #1e1e2e;
+      --border: #313244;
+      --text: #cdd6f4;
+      --muted: #a6adc8;
+      --accent: #89b4fa;
+      --red: #f38ba8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 24px;
+    }
+    h1 { margin: 0 0 6px 0; font-size: 1.35rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 20px; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
+    input[type="password"] {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 1rem;
+      margin-bottom: 14px;
+    }
+    input[type="password"]:focus { outline: none; border-color: var(--accent); }
+    button {
+      width: 100%;
+      padding: 10px 14px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #11111b;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { opacity: 0.92; }
+    .err { color: var(--red); font-size: 0.88rem; margin-top: 10px; min-height: 20px; }
+    .back { display: block; text-align: center; margin-top: 14px; color: var(--muted); font-size: 0.85rem; text-decoration: none; }
+    .back:hover { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Port Gateway Login</h1>
+    <div class="sub">أدخل كلمة مرور VNC الخاصة بالتطبيق للدخول إلى لوحة المسارات</div>
+    <form onsubmit="doLogin(event)">
+      <label for="pw">VNC Password / كلمة المرور</label>
+      <input id="pw" type="password" placeholder="Enter VNC password" required autofocus>
+      <button type="submit">Sign In / دخول</button>
+      <div id="err" class="err"></div>
+    </form>
+    <a class="back" href="../">← Back to noVNC Desktop</a>
+  </div>
+  <script>
+    async function doLogin(ev) {
+      ev.preventDefault();
+      const err = document.getElementById('err');
+      err.textContent = '';
+      const password = document.getElementById('pw').value;
+      try {
+        const res = await fetch('login', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({password})
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          err.textContent = data.error || 'Invalid password';
+          return;
+        }
+        window.location.reload();
+      } catch (e) {
+        err.textContent = 'Connection error: ' + e;
+      }
+    }
+  </script>
+</body>
+</html>
+"""
 
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -147,9 +257,10 @@ HTML_PAGE = """<!DOCTYPE html>
         <h1>Port Gateway — Local Service Router</h1>
         <div class="subtitle">انشر أي خدمة محلية (<code>127.0.0.1:PORT</code>) على رابط مباشر مثل <code>/&lt;name&gt;/</code></div>
       </div>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <a class="btn" href="../">noVNC Desktop</a>
         <button class="btn" onclick="loadRoutes()">Refresh</button>
+        <button class="btn btn-danger" onclick="logout()">Logout</button>
       </div>
     </header>
 
@@ -159,7 +270,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="form-grid">
           <div>
             <label for="name">Route Name / التسمية</label>
-            <input id="name" type="text" placeholder="e.g. myapp" required pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}">
+            <input id="name" type="text" placeholder="e.g. myapp" required>
           </div>
           <div>
             <label for="port">Local Port / البورت المحلي</label>
@@ -208,6 +319,7 @@ HTML_PAGE = """<!DOCTYPE html>
     async function loadRoutes() {
       try {
         const res = await fetch('api/routes');
+        if (res.status === 401) { window.location.reload(); return; }
         const data = await res.json();
         const body = document.getElementById('routes-body');
         if (!data.routes || data.routes.length === 0) {
@@ -259,6 +371,7 @@ HTML_PAGE = """<!DOCTYPE html>
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify(payload)
         });
+        if (res.status === 401) { window.location.reload(); return; }
         const data = await res.json();
         if (!res.ok) {
           showMsg(data.error || 'Error saving route', true);
@@ -284,6 +397,11 @@ HTML_PAGE = """<!DOCTYPE html>
       loadRoutes();
     }
 
+    async function logout() {
+      await fetch('logout', {method: 'POST'});
+      window.location.reload();
+    }
+
     function copyUrl(url) {
       navigator.clipboard.writeText(url).then(() => showMsg('Copied: ' + url, false));
     }
@@ -296,14 +414,75 @@ HTML_PAGE = """<!DOCTYPE html>
 """
 
 
+def load_admin_sha_hash():
+    if not os.path.exists(HTPASSWD_FILE):
+        return ""
+    with open(HTPASSWD_FILE, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("admin:"):
+                return line.split(":", 1)[1]
+    return ""
+
+
+def verify_password(password):
+    expected = load_admin_sha_hash()
+    if not expected:
+        return False
+    digest = "{SHA}" + base64.b64encode(hashlib.sha1(password.encode("utf-8")).digest()).decode("ascii")
+    return hmac.compare_digest(digest, expected)
+
+
+def get_session_secret():
+    return hashlib.sha256(("pg-session:" + load_admin_sha_hash()).encode("utf-8")).digest()
+
+
+def make_session_token():
+    msg = b"admin:v1"
+    sig = hmac.new(get_session_secret(), msg, hashlib.sha256).hexdigest()
+    return f"admin.v1.{sig}"
+
+
+def verify_session_token(token):
+    if not token:
+        return False
+    expected = make_session_token()
+    return hmac.compare_digest(token, expected)
+
+
+def is_authenticated(headers):
+    if headers.get("X-Gateway-Proxied") != "1":
+        return True
+
+    cookie_hdr = headers.get("Cookie", "")
+    if cookie_hdr:
+        c = SimpleCookie()
+        try:
+            c.load(cookie_hdr)
+        except Exception:
+            pass
+        if "pg_session" in c and verify_session_token(c["pg_session"].value):
+            return True
+
+    auth_hdr = headers.get("Authorization", "")
+    if auth_hdr.startswith("Basic "):
+        try:
+            decoded = base64.b64decode(auth_hdr[6:].strip()).decode("utf-8")
+            _, pw = decoded.split(":", 1)
+            if verify_password(pw):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def load_extra_routes_env():
     if not os.path.exists(RUNTIME_ENV):
         return ""
     with open(RUNTIME_ENV, "r", encoding="utf-8") as f:
         for line in f:
             if line.startswith("EXTRA_ROUTES="):
-                val = line.split("=", 1)[1].strip().strip("'").strip('"')
-                return val
+                return line.split("=", 1)[1].strip().strip("'").strip('"')
     return os.environ.get("EXTRA_ROUTES", "")
 
 
@@ -454,30 +633,47 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
 
-    def _send_json(self, code, obj):
+    def _send_json(self, code, obj, extra_headers=None):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json(self):
+    def _send_html(self, code, html):
+        body = html.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body_dict(self):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0 or length > 65536:
             return {}
         raw = self.rfile.read(length).decode("utf-8")
+        ctype = self.headers.get("Content-Type", "")
+        if "application/x-www-form-urlencoded" in ctype:
+            qs = parse_qs(raw)
+            return {k: v[0] for k, v in qs.items() if v}
         return json.loads(raw)
 
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/" or path == "/index.html":
-            body = HTML_PAGE.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            if not is_authenticated(self.headers):
+                self._send_html(200, LOGIN_HTML)
+            else:
+                self._send_html(200, HTML_PAGE)
+            return
+
+        if not is_authenticated(self.headers):
+            self._send_json(401, {"error": "Unauthorized"})
             return
 
         if path == "/api/routes":
@@ -494,9 +690,39 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/login":
+            try:
+                data = self._read_body_dict()
+                pw = str(data.get("password", ""))
+            except Exception:
+                self._send_json(400, {"error": "Invalid request"})
+                return
+            if verify_password(pw):
+                tok = make_session_token()
+                self._send_json(
+                    200,
+                    {"ok": True},
+                    {"Set-Cookie": f"pg_session={tok}; Path=/_proxy/; HttpOnly; SameSite=Lax; Max-Age=604800"},
+                )
+            else:
+                self._send_json(401, {"error": "Invalid password / كلمة المرور غير صحيحة"})
+            return
+
+        if path == "/logout":
+            self._send_json(
+                200,
+                {"ok": True},
+                {"Set-Cookie": "pg_session=; Path=/_proxy/; HttpOnly; SameSite=Lax; Max-Age=0"},
+            )
+            return
+
+        if not is_authenticated(self.headers):
+            self._send_json(401, {"error": "Unauthorized"})
+            return
+
         if path == "/api/routes":
             try:
-                data = self._read_json()
+                data = self._read_body_dict()
                 route = validate_route(data)
                 routes = load_routes()
                 routes = [r for r in routes if r["name"] != route["name"]]
@@ -540,6 +766,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "Not found"})
 
     def do_DELETE(self):
+        if not is_authenticated(self.headers):
+            self._send_json(401, {"error": "Unauthorized"})
+            return
+
         path = urlparse(self.path).path
         if path.startswith("/api/routes/"):
             name = path[len("/api/routes/"):].strip("/")
