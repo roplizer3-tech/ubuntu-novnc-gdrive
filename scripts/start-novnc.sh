@@ -10,11 +10,10 @@ if [ -f /run/secrets/runtime.env ]; then
   set +a
 fi
 
-PORT="${PORT:-6080}"
 VNC_QUALITY="${VNC_QUALITY:-7}"
 VNC_COMPRESSION="${VNC_COMPRESSION:-2}"
 
-TARGET_URL="vnc.html?autoconnect=true&resize=remote&quality=${VNC_QUALITY}&compression=${VNC_COMPRESSION}&show_dot=true&reconnect=true&reconnect_delay=1500"
+TARGET_URL="vnc.html?path=_novnc/websockify&autoconnect=true&resize=remote&quality=${VNC_QUALITY}&compression=${VNC_COMPRESSION}&show_dot=true&reconnect=true&reconnect_delay=1500"
 cat > /system-init/novnc/index.html <<EOF
 <!DOCTYPE html>
 <html lang="en">
@@ -32,4 +31,4 @@ cat > /system-init/novnc/index.html <<EOF
 </html>
 EOF
 
-exec /usr/bin/python3 -m websockify --heartbeat=30 --web /system-init/novnc "$PORT" 127.0.0.1:5901
+exec /usr/bin/python3 -m websockify --heartbeat=30 --web /system-init/novnc 127.0.0.1:6081 127.0.0.1:5901

@@ -2,9 +2,11 @@
 set -euo pipefail
 
 echo "[entrypoint] Booting container..."
-mkdir -p /run/secrets /run/cproc /persist
+mkdir -p /run/secrets /run/cproc /run/gateway /persist
 chmod 700 /run/secrets
 chmod 755 /run/cproc
+chown root:www-data /run/gateway
+chmod 750 /run/gateway
 
 # 1. Decode & isolate secrets in /run/secrets (chmod 600)
 if [ -n "${RCLONE_CONFIG_BASE64:-}" ]; then
@@ -35,6 +37,17 @@ fi
 printf '%s\n' "$VNC_PASS" | "$VNCPASSWD_BIN" -f > /run/secrets/vncpasswd
 chmod 600 /run/secrets/vncpasswd
 
+# Generate Apache/Nginx {SHA} htpasswd for Port Gateway (admin & root)
+/usr/bin/python3 -c '
+import base64, hashlib, sys
+pw = sys.argv[1].encode("utf-8")
+h = "{SHA}" + base64.b64encode(hashlib.sha1(pw).digest()).decode("ascii")
+with open("/run/gateway/htpasswd", "w", encoding="utf-8") as f:
+    f.write(f"admin:{h}\nroot:{h}\n")
+' "$VNC_PASS"
+chown root:www-data /run/gateway/htpasswd
+chmod 640 /run/gateway/htpasswd
+
 cat > /run/secrets/backup.env <<EOF
 GDRIVE_REMOTE='${GDRIVE_REMOTE:-gdrive}'
 GDRIVE_FOLDER='${GDRIVE_FOLDER:-ubuntu-novnc-backups}'
@@ -50,6 +63,7 @@ VNC_QUALITY='${VNC_QUALITY:-7}'
 VNC_COMPRESSION='${VNC_COMPRESSION:-2}'
 PORT='${PORT:-6080}'
 ISOLATE_RESOURCES='${ISOLATE_RESOURCES:-true}'
+EXTRA_ROUTES='${EXTRA_ROUTES:-}'
 EOF
 chmod 600 /run/secrets/runtime.env
 
@@ -67,7 +81,7 @@ echo "[entrypoint] Checking Google Drive restore..."
 
 # 3. Persist /usr first with smart non-destructive upgrade merge
 echo "[entrypoint] Linking /persist directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.0')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.1')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 
 if [ ! -e /persist/usr ]; then
@@ -119,7 +133,10 @@ if [ -d /persist/etc ]; then
     | tar -C /etc -xf -
 fi
 
-# 6. Re-ensure all simulated systemd tools, CLI helpers, resource isolation, and units
+# 6. Ensure nginx & gateway dirs, simulated systemd tools, CLI helpers, and units
+mkdir -p /etc/nginx/conf.d /etc/port-gateway /var/log/nginx /var/lib/nginx/body
+chown -R www-data:www-data /var/log/nginx /var/lib/nginx
+
 ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
 ln -sfn /system-init/bin/systemctl /usr/bin/systemctl3.py
 ln -sfn /system-init/bin/journalctl /usr/bin/journalctl
@@ -128,6 +145,8 @@ ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers
 ln -sfn /system-init/bin/hostnamectl /usr/bin/hostnamectl
 ln -sfn /system-init/bin/timedatectl /usr/bin/timedatectl
 ln -sfn /system-init/bin/sys-status /usr/local/bin/sys-status
+ln -sfn /system-init/bin/route /usr/local/bin/route
+ln -sfn /system-init/gateway/port_gateway.py /usr/local/bin/port-gateway
 ln -sfn /system-init/bin/rclone /usr/local/bin/rclone
 
 cat > /usr/local/bin/backup-now <<'EOF'
@@ -167,14 +186,14 @@ done
 echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
 sleep 1
-/system-init/bin/systemctl start xvnc.service novnc.service gdrive-backup.service
+/system-init/bin/systemctl start xvnc.service novnc.service port-gateway.service gateway-nginx.service gdrive-backup.service
 
 # Start any additional user-enabled units
 for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
   case "$unit_name" in
-    cproc-sync.service|xvnc.service|novnc.service|gdrive-backup.service) continue ;;
+    cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|gdrive-backup.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done
@@ -184,7 +203,7 @@ echo "[entrypoint] All services started."
 cleanup() {
   echo "[entrypoint] Caught shutdown signal; running final backup..."
   /system-init/scripts/gdrive-persist.sh backup || true
-  /system-init/bin/systemctl stop novnc.service xvnc.service gdrive-backup.service cproc-sync.service || true
+  /system-init/bin/systemctl stop gateway-nginx.service port-gateway.service novnc.service xvnc.service gdrive-backup.service cproc-sync.service || true
   exit 0
 }
 trap cleanup TERM INT

@@ -58,6 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iputils-ping \
     dnsutils \
     openssh-client \
+    nginx-light \
     python3 \
     python3-websockify \
     python3-numpy \
@@ -109,9 +110,10 @@ RUN mkdir -p /tmp/dummy-systemd/DEBIAN && printf '%s\n' \
     && dpkg -i /tmp/dummy-systemd.deb \
     && rm -rf /tmp/dummy-systemd /tmp/dummy-systemd.deb
 
-RUN mkdir -p /system-init/bin /system-init/lib /system-init/novnc /system-init/scripts /system-init/units \
+RUN mkdir -p /system-init/bin /system-init/lib /system-init/novnc /system-init/scripts /system-init/units /system-init/gateway \
     /system-init/config/openbox /system-init/config/tint2 /system-init/config/pcmanfm \
-    /system-init/config/libfm /system-init/config/gtk /system-init/config/rofi /system-init/config/desktop
+    /system-init/config/libfm /system-init/config/gtk /system-init/config/rofi /system-init/config/desktop \
+    && cp /etc/nginx/mime.types /system-init/gateway/mime.types
 
 # Install latest rclone binary
 RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /tmp/rclone.zip \
@@ -145,10 +147,14 @@ COPY scripts/gdrive-persist.sh /system-init/scripts/gdrive-persist.sh
 COPY scripts/xstartup /system-init/scripts/xstartup
 COPY scripts/start-xvnc.sh /system-init/scripts/start-xvnc.sh
 COPY scripts/start-novnc.sh /system-init/scripts/start-novnc.sh
+COPY scripts/start-gateway-nginx.sh /system-init/scripts/start-gateway-nginx.sh
 COPY scripts/entrypoint.sh /system-init/scripts/entrypoint.sh
 COPY scripts/hostnamectl /system-init/bin/hostnamectl
 COPY scripts/timedatectl /system-init/bin/timedatectl
 COPY scripts/sys-status /system-init/bin/sys-status
+COPY gateway/nginx.conf.template /system-init/gateway/nginx.conf.template
+COPY gateway/port_gateway.py /system-init/gateway/port_gateway.py
+COPY gateway/route /system-init/bin/route
 COPY config/openbox/menu.xml /system-init/config/openbox/menu.xml
 COPY config/openbox/rc.xml /system-init/config/openbox/rc.xml
 COPY config/tint2/tint2rc /system-init/config/tint2/tint2rc
@@ -162,8 +168,8 @@ COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.des
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN echo "v2.0" > /system-init/.image_version \
-    && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/config/desktop/*.desktop
+RUN echo "v2.1" > /system-init/.image_version \
+    && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop
 
 EXPOSE 6080
 

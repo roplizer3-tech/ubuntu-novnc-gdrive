@@ -1,0 +1,12 @@
+[Unit]
+Description=Local Service Port Gateway Manager
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /system-init/gateway/port_gateway.py serve
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

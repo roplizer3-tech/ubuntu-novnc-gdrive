@@ -48,12 +48,12 @@ if [ ! -f /root/.config/rofi/config.rasi ]; then
   cp -a /system-init/config/rofi/config.rasi /root/.config/rofi/config.rasi
 fi
 
-# Seed Desktop icons if /root/Desktop is missing or empty
-if [ ! -d /root/Desktop ] || [ -z "$(ls -A /root/Desktop 2>/dev/null)" ]; then
-  mkdir -p /root/Desktop
-  cp -a /system-init/config/desktop/*.desktop /root/Desktop/
-  chmod +x /root/Desktop/*.desktop
-fi
+# Seed any missing Desktop icons (including newly added icons on upgrades)
+mkdir -p /root/Desktop
+for f in /system-init/config/desktop/*.desktop; do
+  [ -f "/root/Desktop/$(basename "$f")" ] || cp -a "$f" /root/Desktop/
+done
+chmod +x /root/Desktop/*.desktop
 
 # Keyboard layout: English (US) + Arabic (Alt+Shift toggle)
 setxkbmap -layout "us,ara" -option "grp:alt_shift_toggle" || true

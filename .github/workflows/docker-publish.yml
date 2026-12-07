@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v2.0 - noVNC v1.7.0, Desktop Icons, systemd suite, isolation, rclone)"
+      - name: "Run CI Smoke Tests (v2.1 - Port Gateway, noVNC v1.7.0, Desktop Icons, systemd suite, isolation, rclone)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
@@ -51,14 +51,14 @@ jobs:
           trap '
             echo "=== CONTAINER LOGS ==="; docker logs ci-test || true;
             echo "=== PS ==="; docker exec ci-test ps aux || true;
-            echo "=== SYSTEMCTL STATUS ==="; docker exec ci-test systemctl status cproc-sync xvnc novnc gdrive-backup || true;
+            echo "=== SYSTEMCTL STATUS ==="; docker exec ci-test systemctl status cproc-sync xvnc novnc port-gateway gateway-nginx gdrive-backup || true;
             docker rm -f ci-test || true
           ' EXIT
 
-          echo "Waiting for noVNC HTTP 200..."
+          echo "Waiting for noVNC HTTP 200 via Nginx Gateway..."
           for i in $(seq 1 45); do
-            if curl -sf http://127.0.0.1:6080/vnc.html >/dev/null; then
-              echo "noVNC ready on attempt $i"
+            if curl -sf http://127.0.0.1:6080/_novnc/vnc.html >/dev/null; then
+              echo "noVNC via Nginx ready on attempt $i"
               break
             fi
             if [ "$i" -eq 45 ]; then
@@ -68,10 +68,10 @@ jobs:
             sleep 1
           done
 
-          curl -sf http://127.0.0.1:6080/index.html | grep -q "show_dot=true"
+          curl -sI http://127.0.0.1:6080/ | grep -qi "location: /_novnc/vnc.html"
 
           echo "Checking simulated systemd suite..."
-          for svc in cproc-sync xvnc novnc gdrive-backup; do
+          for svc in cproc-sync xvnc novnc port-gateway gateway-nginx gdrive-backup; do
             status=$(docker exec ci-test systemctl is-active "$svc")
             echo "$svc -> $status"
             [ "$status" = "active" ]
@@ -81,6 +81,26 @@ jobs:
           docker exec ci-test timedatectl
           docker exec ci-test sys-status >/dev/null
 
+          echo "Checking Port Gateway auth & dynamic routing..."
+          CODE_UNAUTH=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/_proxy/)
+          [ "$CODE_UNAUTH" = "401" ]
+          curl -sf -u admin:citestpass http://127.0.0.1:6080/_proxy/ | grep -q "Port Gateway"
+
+          docker exec -d ci-test bash -c 'mkdir -p /tmp/demo && echo "DEMO_LOCAL_OK" > /tmp/demo/index.html && python3 -m http.server 9001 --directory /tmp/demo --bind 127.0.0.1'
+          sleep 1
+          docker exec ci-test route add demo 9001
+          curl -sI http://127.0.0.1:6080/demo | grep -qi "location: /demo/"
+          curl -sf http://127.0.0.1:6080/demo/ | grep -q "DEMO_LOCAL_OK"
+
+          docker exec ci-test route add secretapp 9001 --auth
+          CODE_SEC_UNAUTH=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/secretapp/)
+          [ "$CODE_SEC_UNAUTH" = "401" ]
+          curl -sf -u admin:citestpass http://127.0.0.1:6080/secretapp/ | grep -q "DEMO_LOCAL_OK"
+
+          docker exec ci-test route rm demo
+          CODE_REMOVED=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/demo/)
+          [ "$CODE_REMOVED" = "404" ]
+
           echo "Checking desktop icons, pcmanfm --desktop, autocutsel, and rofi..."
           docker exec ci-test bash -c '
             pgrep -f "pcmanfm --desktop" >/dev/null
@@ -89,7 +109,7 @@ jobs:
             pgrep -f "autocutsel" >/dev/null
             command -v rofi >/dev/null
             test -x /root/Desktop/terminal.desktop
-            test -x /root/Desktop/apps.desktop
+            test -x /root/Desktop/port-router.desktop
             test -x /root/Desktop/backup-now.desktop
           '
 
@@ -111,7 +131,7 @@ jobs:
           docker exec ci-test bash -c 'echo "ci_persist_ok" > /root/ci_ok.txt && backup-now'
           test -f /tmp/ci-gdrive/ci-test.tar.zst
           tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./root/ci_ok.txt
-          echo "All v2.0 CI smoke tests passed!"
+          echo "All v2.1 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

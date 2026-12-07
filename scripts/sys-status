@@ -6,7 +6,7 @@ if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
 fi
 
 echo "============================================================"
-echo "  Ubuntu Minimal Container Dashboard (v2.0)"
+echo "  Ubuntu Minimal Container Dashboard (v2.1)"
 echo "============================================================"
 echo "Hostname : $(hostname)"
 echo "OS       : $(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-Ubuntu 24.04}" || echo "Ubuntu 24.04")"
@@ -26,6 +26,9 @@ for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   state="$(systemctl is-active "$svc" 2>/dev/null || echo "inactive")"
   printf "  %-24s : %s\n" "$svc" "$state"
 done
+echo ""
+echo "--- Local Service Gateway Routes ---"
+route list || true
 echo ""
 echo "--- Google Drive Backup ---"
 backup-status

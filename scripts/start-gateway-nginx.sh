@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD || true
+
+if [ -f /run/secrets/runtime.env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . /run/secrets/runtime.env
+  set +a
+fi
+
+PORT="${PORT:-6080}"
+VNC_QUALITY="${VNC_QUALITY:-7}"
+VNC_COMPRESSION="${VNC_COMPRESSION:-2}"
+
+mkdir -p /etc/nginx/conf.d /etc/port-gateway /var/log/nginx /var/lib/nginx/body
+chown -R www-data:www-data /var/log/nginx /var/lib/nginx
+
+sed -e "s|__PORT__|${PORT}|g" \
+    -e "s|__VNC_QUALITY__|${VNC_QUALITY}|g" \
+    -e "s|__VNC_COMPRESSION__|${VNC_COMPRESSION}|g" \
+    /system-init/gateway/nginx.conf.template > /etc/nginx/nginx.conf
+
+/usr/bin/python3 /system-init/gateway/port_gateway.py render
+/usr/sbin/nginx -t
+
+exec /usr/sbin/nginx -g "daemon off;"

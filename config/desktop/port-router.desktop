@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Port Router
+Comment=Expose local services on app URL routes
+Exec=lxterminal -e /system-init/bin/route menu
+Icon=network-server
+Terminal=false

@@ -1,0 +1,12 @@
+[Unit]
+Description=Nginx Reverse Proxy Gateway
+After=novnc.service port-gateway.service
+
+[Service]
+Type=simple
+ExecStart=/system-init/scripts/start-gateway-nginx.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

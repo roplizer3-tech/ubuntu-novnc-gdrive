@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""CLI helper for managing Local Service Port Gateway routes."""
+
+import json
+import sys
+import urllib.error
+import urllib.request
+
+BASE = "http://127.0.0.1:6082/api"
+
+
+def req(method, path, payload=None):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    r = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode("utf-8"))
+        except Exception:
+            body = {"error": str(e)}
+        return e.code, body
+    except urllib.error.URLError as e:
+        print(f"Port Gateway service not reachable ({e.reason}).", file=sys.stderr)
+        sys.exit(1)
+
+
+def print_list():
+    _, data = req("GET", "/routes")
+    routes = data.get("routes", [])
+    if not routes:
+        print("No custom routes configured.")
+        print("Add one with: route add <name> <port>  (or open /_proxy/ in browser)")
+        return
+    print(f"{'NAME':<18} {'TARGET':<18} {'STATUS':<10} {'ACCESS':<10} {'PATH'}")
+    print("-" * 70)
+    for r in routes:
+        st = "PAUSED" if not r.get("enabled", True) else ("ONLINE" if r.get("online") else "OFFLINE")
+        acc = "auth" if r.get("auth") else "public"
+        target = f"{r.get('host', '127.0.0.1')}:{r['port']}"
+        print(f"{r['name']:<18} {target:<18} {st:<10} {acc:<10} /{r['name']}/")
+
+
+def cmd_add(args):
+    if len(args) < 2:
+        print("Usage: route add <name> <port> [--keep-prefix] [--auth]", file=sys.stderr)
+        sys.exit(1)
+    name = args[0]
+    try:
+        port = int(args[1])
+    except ValueError:
+        print("Port must be an integer.", file=sys.stderr)
+        sys.exit(1)
+    flags = set(args[2:])
+    payload = {
+        "name": name,
+        "port": port,
+        "strip_prefix": "--keep-prefix" not in flags,
+        "auth": "--auth" in flags,
+        "enabled": True,
+    }
+    code, res = req("POST", "/routes", payload)
+    if code >= 400:
+        print(f"Error: {res.get('error', res)}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Route published: /{name}/ -> 127.0.0.1:{port} (auth={'on' if payload['auth'] else 'off'})")
+
+
+def cmd_rm(args):
+    if len(args) < 1:
+        print("Usage: route rm <name>", file=sys.stderr)
+        sys.exit(1)
+    name = args[0]
+    code, res = req("DELETE", f"/routes/{name}")
+    if code >= 400:
+        print(f"Error: {res.get('error', res)}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Route removed: /{name}/")
+
+
+def cmd_menu():
+    while True:
+        print("\n=== Port Gateway Manager ===")
+        print("Web UI: open /_proxy/ on your Cranl app URL (user: admin, pass: VNC_PASSWORD)\n")
+        print_list()
+        print("\nOptions: [a] Add route  [d] Delete route  [r] Refresh  [q] Quit")
+        choice = input("> ").strip().lower()
+        if choice == "q":
+            break
+        elif choice == "a":
+            name = input("Route name (e.g. myapp): ").strip()
+            port = input("Local port (e.g. 3000): ").strip()
+            auth = input("Password protect? [y/N]: ").strip().lower() == "y"
+            args = [name, port] + (["--auth"] if auth else [])
+            try:
+                cmd_add(args)
+            except SystemExit:
+                pass
+        elif choice == "d":
+            name = input("Route name to delete: ").strip()
+            try:
+                cmd_rm([name])
+            except SystemExit:
+                pass
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("list", "ls"):
+        print_list()
+    elif args[0] == "add":
+        cmd_add(args[1:])
+    elif args[0] in ("rm", "remove", "delete", "del"):
+        cmd_rm(args[1:])
+    elif args[0] == "reload":
+        code, res = req("POST", "/reload")
+        if code >= 400:
+            print(f"Error: {res.get('error', res)}", file=sys.stderr)
+            sys.exit(1)
+        print("Nginx reloaded.")
+    elif args[0] == "menu":
+        cmd_menu()
+    else:
+        print("Usage: route {list|add <name> <port> [--keep-prefix] [--auth]|rm <name>|reload|menu}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
