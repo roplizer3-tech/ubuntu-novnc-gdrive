@@ -2,7 +2,7 @@
 set -euo pipefail
 
 echo "[entrypoint] Booting container..."
-mkdir -p /run/secrets /run/cproc /run/gateway /persist
+mkdir -p /run/secrets /run/cproc /run/gateway /run/persist-meta /persist
 chmod 700 /run/secrets
 chmod 755 /run/cproc
 chown root:www-data /run/gateway
@@ -80,29 +80,15 @@ unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD VNC_PASS
 echo "[entrypoint] Checking Google Drive restore..."
 /system-init/scripts/gdrive-persist.sh restore || true
 
-# 3. Persist /usr first with smart non-destructive upgrade merge
-echo "[entrypoint] Linking /persist directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.2')"
+# 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
+echo "[entrypoint] Preparing persistent directories..."
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.3')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
-
-if [ ! -e /persist/usr ]; then
-  cp -a /usr /persist/usr
-  echo "$IMAGE_VER" > /persist/.image_version
-elif [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
-  echo "[entrypoint] Upgrading /persist/usr to ${IMAGE_VER} (non-destructive)..."
-  cp -an /usr/. /persist/usr/
-  echo "$IMAGE_VER" > /persist/.image_version
+SAME_FS="false"
+if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
+  SAME_FS="true"
 fi
 
-if [ ! -L /usr ]; then
-  mv /usr /usr.bak
-  /persist/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
-    --library-path /persist/usr/lib/x86_64-linux-gnu \
-    /persist/usr/bin/ln -sfn /persist/usr /usr
-  rm -rf /usr.bak
-fi
-
-# 4. Persist remaining user/system directories
 PERSIST_DIRS=(
   "/root"
   "/home"
@@ -111,27 +97,82 @@ PERSIST_DIRS=(
   "/var/lib/dpkg"
 )
 
-for dir in "${PERSIST_DIRS[@]}"; do
-  target="/persist${dir}"
-  if [ ! -e "$target" ]; then
-    mkdir -p "$(dirname "$target")"
-    if [ -d "$dir" ] && [ ! -L "$dir" ]; then
-      cp -a "$dir" "$target"
-    else
-      mkdir -p "$target"
+if [ "$SAME_FS" = "true" ]; then
+  if [ -d /persist/usr ]; then
+    if [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
+      echo "[entrypoint] Upgrading /persist/usr to ${IMAGE_VER} (non-destructive)..."
+      cp -a --update=none /usr/. /persist/usr/
     fi
+    mv /usr /usr.bak
+    /persist/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
+      --library-path /persist/usr/lib/x86_64-linux-gnu \
+      /persist/usr/bin/mv /persist/usr /usr
+    rm -rf /usr.bak
   fi
-  if [ ! -L "$dir" ]; then
-    rm -rf "$dir"
-    mkdir -p "$(dirname "$dir")"
-    ln -sfn "$target" "$dir"
-  fi
-done
 
-# 5. Restore /etc from /persist/etc (excluding Docker-managed network/host files)
-if [ -d /persist/etc ]; then
-  tar -C /persist/etc --exclude=resolv.conf --exclude=hostname --exclude=hosts -cf - . \
-    | tar -C /etc -xf -
+  for dir in "${PERSIST_DIRS[@]}"; do
+    target="/persist${dir}"
+    if [ -e "$target" ]; then
+      if [ "$IMAGE_VER" != "$PERSIST_VER" ] && [ -d "$dir" ] && [ ! -L "$dir" ]; then
+        cp -a --update=none "${dir}/." "${target}/"
+      fi
+      rm -rf "$dir"
+      mkdir -p "$(dirname "$dir")"
+      mv "$target" "$dir"
+    else
+      mkdir -p "$dir"
+    fi
+  done
+
+  if [ -d /persist/etc ]; then
+    tar -C /persist/etc --exclude=resolv.conf --exclude=hostname --exclude=hosts -cf - . \
+      | tar -C /etc -xf -
+    rm -rf /persist/etc
+  fi
+
+  echo "$IMAGE_VER" > /run/persist-meta/.image_version
+  rm -rf /persist/var /persist/.image_version 2>/dev/null || true
+else
+  if [ ! -e /persist/usr ]; then
+    cp -a /usr /persist/usr
+    echo "$IMAGE_VER" > /persist/.image_version
+  elif [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
+    echo "[entrypoint] Upgrading /persist/usr to ${IMAGE_VER} (non-destructive)..."
+    cp -a --update=none /usr/. /persist/usr/
+    echo "$IMAGE_VER" > /persist/.image_version
+  fi
+
+  if [ ! -L /usr ]; then
+    mv /usr /usr.bak
+    /persist/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
+      --library-path /persist/usr/lib/x86_64-linux-gnu \
+      /persist/usr/bin/ln -sfn /persist/usr /usr
+    rm -rf /usr.bak
+  fi
+
+  for dir in "${PERSIST_DIRS[@]}"; do
+    target="/persist${dir}"
+    if [ ! -e "$target" ]; then
+      mkdir -p "$(dirname "$target")"
+      if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+        cp -a "$dir" "$target"
+      else
+        mkdir -p "$target"
+      fi
+    fi
+    if [ ! -L "$dir" ]; then
+      rm -rf "$dir"
+      mkdir -p "$(dirname "$dir")"
+      ln -sfn "$target" "$dir"
+    fi
+  done
+
+  if [ -d /persist/etc ]; then
+    tar -C /persist/etc --exclude=resolv.conf --exclude=hostname --exclude=hosts -cf - . \
+      | tar -C /etc -xf -
+  fi
+
+  cp -a /persist/.image_version /run/persist-meta/.image_version 2>/dev/null || echo "$IMAGE_VER" > /run/persist-meta/.image_version
 fi
 
 # 6. Ensure nginx & gateway dirs, simulated systemd tools, CLI helpers, and units

@@ -5,6 +5,7 @@ RCLONE_BIN="/system-init/bin/rclone"
 RCLONE_CONF="/run/secrets/rclone.conf"
 BACKUP_ENV="/run/secrets/backup.env"
 PERSIST_DIR="/persist"
+META_DIR="/run/persist-meta"
 LOCK_FILE="/run/backup.lock"
 
 if [ -f "$BACKUP_ENV" ]; then
@@ -64,32 +65,63 @@ do_backup() {
     return 0
   fi
 
-  if [ ! -d "$PERSIST_DIR" ]; then
-    echo "[gdrive-persist] ${PERSIST_DIR} does not exist; skipping backup."
-    return 0
-  fi
-
   exec 200>"$LOCK_FILE"
   if ! flock -n 200; then
     echo "[gdrive-persist] Another backup is already running; skipping."
     return 0
   fi
 
-  echo "[gdrive-persist] Syncing /etc and streaming backup to '${REMOTE_ARCHIVE}'..."
-  sync_etc_to_persist
+  local TAR_RC=0
+  local RCLONE_RC=0
 
-  "$RCLONE_BIN" mkdir --config "$RCLONE_CONF" "$REMOTE_BASE" >/dev/null 2>&1 || true
+  if [ -d "$PERSIST_DIR" ] && [ "$(stat -c %d /)" != "$(stat -c %d "$PERSIST_DIR")" ]; then
+    echo "[gdrive-persist] Syncing /etc and streaming backup to '${REMOTE_ARCHIVE}'..."
+    sync_etc_to_persist
 
-  if tar -I 'zstd -T0 -3' -cf - -C "$PERSIST_DIR" . \
+    "$RCLONE_BIN" mkdir --config "$RCLONE_CONF" "$REMOTE_BASE" >/dev/null 2>&1 || true
+
+    set +e
+    tar --warning=no-file-changed --ignore-failed-read \
+      -I 'zstd -T0 -3' -cf - -C "$PERSIST_DIR" . \
       | "$RCLONE_BIN" rcat --config "$RCLONE_CONF" \
           --buffer-size 4M --transfers 1 --drive-chunk-size 16M \
-          "$REMOTE_TMP"; then
+          "$REMOTE_TMP"
+    TAR_RC=${PIPESTATUS[0]}
+    RCLONE_RC=${PIPESTATUS[1]}
+    set -e
+  else
+    echo "[gdrive-persist] Streaming real-directory backup to '${REMOTE_ARCHIVE}'..."
+    mkdir -p "$META_DIR"
+    if [ ! -f "${META_DIR}/.image_version" ]; then
+      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v2.3" > "${META_DIR}/.image_version"
+    fi
+
+    "$RCLONE_BIN" mkdir --config "$RCLONE_CONF" "$REMOTE_BASE" >/dev/null 2>&1 || true
+
+    set +e
+    tar --warning=no-file-changed --ignore-failed-read \
+      -I 'zstd -T0 -3' -cf - \
+      --exclude='./etc/resolv.conf' \
+      --exclude='./etc/hostname' \
+      --exclude='./etc/hosts' \
+      -C "$META_DIR" ./.image_version \
+      -C / \
+      ./usr ./root ./home ./opt ./var/lib/apt ./var/lib/dpkg ./etc \
+      | "$RCLONE_BIN" rcat --config "$RCLONE_CONF" \
+          --buffer-size 4M --transfers 1 --drive-chunk-size 16M \
+          "$REMOTE_TMP"
+    TAR_RC=${PIPESTATUS[0]}
+    RCLONE_RC=${PIPESTATUS[1]}
+    set -e
+  fi
+
+  if { [ "$TAR_RC" -eq 0 ] || [ "$TAR_RC" -eq 1 ]; } && [ "$RCLONE_RC" -eq 0 ]; then
     "$RCLONE_BIN" moveto --config "$RCLONE_CONF" "$REMOTE_TMP" "$REMOTE_ARCHIVE"
     date -Is > /run/last_backup
     echo "[gdrive-persist] Backup saved atomically to '${REMOTE_ARCHIVE}'."
   else
     "$RCLONE_BIN" deletefile --config "$RCLONE_CONF" "$REMOTE_TMP" >/dev/null 2>&1 || true
-    echo "[gdrive-persist] Backup upload failed; previous backup preserved." >&2
+    echo "[gdrive-persist] Backup upload failed (tar=${TAR_RC}, rclone=${RCLONE_RC}); previous backup preserved." >&2
     return 1
   fi
 }

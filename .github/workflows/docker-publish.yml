@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v2.1 - Cookie Auth Port Gateway, noVNC v1.7.0, Desktop Icons, systemd suite, isolation, rclone)"
+      - name: "Run CI Smoke Tests (v2.3 - Zero-Symlink Persistence, Restore Round-Trip, Cookie Port Gateway, noVNC v1.5.0)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
@@ -49,10 +49,14 @@ jobs:
             test-ubuntu-novnc:ci
 
           trap '
-            echo "=== CONTAINER LOGS ==="; docker logs ci-test || true;
-            echo "=== PS ==="; docker exec ci-test ps aux || true;
-            echo "=== SYSTEMCTL STATUS ==="; docker exec ci-test systemctl status cproc-sync xvnc novnc port-gateway gateway-nginx gdrive-backup || true;
-            docker rm -f ci-test || true
+            for c in ci-test ci-test-restore; do
+              if docker inspect "$c" >/dev/null 2>&1; then
+                echo "=== CONTAINER LOGS ($c) ==="; docker logs "$c" || true
+                echo "=== PS ($c) ==="; docker exec "$c" ps aux || true
+                echo "=== SYSTEMCTL STATUS ($c) ==="; docker exec "$c" systemctl status cproc-sync xvnc novnc port-gateway gateway-nginx gdrive-backup || true
+                docker rm -f "$c" || true
+              fi
+            done
           ' EXIT
 
           echo "Waiting for noVNC HTTP 200 via Nginx Gateway..."
@@ -143,11 +147,61 @@ jobs:
             exit 1
           fi
 
+          echo "Checking zero-symlink real directories..."
+          for d in /root /usr /home /opt /var/lib/apt /var/lib/dpkg; do
+            docker exec ci-test bash -c "[ -d '$d' ] && [ ! -L '$d' ] && [ \"\$(realpath '$d')\" = '$d' ]"
+          done
+
           echo "Checking backup-now and archive contents..."
           docker exec ci-test bash -c 'echo "ci_persist_ok" > /root/ci_ok.txt && backup-now'
           test -f /tmp/ci-gdrive/ci-test.tar.zst
+          tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./.image_version
           tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./root/ci_ok.txt
-          echo "All v2.1 CI smoke tests passed!"
+          if tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./etc/resolv.conf >/dev/null 2>&1; then
+            echo "ERROR: ./etc/resolv.conf should not be in archive!"
+            exit 1
+          fi
+
+          echo "Running Restore Round-Trip Smoke Test (ci-test-restore)..."
+          docker rm -f ci-test
+          docker run -d --name ci-test-restore \
+            --memory=512m --cpus=1 \
+            -v /tmp/ci-gdrive:/mnt/gdrive \
+            -e VNC_PASSWORD=citestpass \
+            -e BACKUP_NAME=ci-test \
+            -e GDRIVE_REMOTE=local \
+            -e GDRIVE_FOLDER=/mnt/gdrive \
+            -e RCLONE_CONFIG_BASE64="$RCLONE_B64" \
+            -e ISOLATE_RESOURCES=true \
+            -p 6080:6080 \
+            test-ubuntu-novnc:ci
+
+          for i in $(seq 1 45); do
+            if curl -sf http://127.0.0.1:6080/_novnc/vnc.html >/dev/null; then
+              echo "Restored noVNC via Nginx ready on attempt $i"
+              break
+            fi
+            if [ "$i" -eq 45 ]; then
+              echo "Timed out waiting for restored noVNC"
+              exit 1
+            fi
+            sleep 1
+          done
+
+          RESTORED_VAL=$(docker exec ci-test-restore cat /root/ci_ok.txt)
+          [ "$RESTORED_VAL" = "ci_persist_ok" ]
+
+          for d in /root /usr /home /opt /var/lib/apt /var/lib/dpkg; do
+            docker exec ci-test-restore bash -c "[ -d '$d' ] && [ ! -L '$d' ] && [ \"\$(realpath '$d')\" = '$d' ]"
+          done
+
+          for svc in cproc-sync xvnc novnc port-gateway gateway-nginx gdrive-backup; do
+            status=$(docker exec ci-test-restore systemctl is-active "$svc")
+            echo "restored $svc -> $status"
+            [ "$status" = "active" ]
+          done
+
+          echo "All v2.3 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
