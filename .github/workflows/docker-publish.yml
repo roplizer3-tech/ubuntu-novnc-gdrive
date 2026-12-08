@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v2.3 - Zero-Symlink Persistence, Restore Round-Trip, Cookie Port Gateway, noVNC v1.5.0)"
+      - name: "Run CI Smoke Tests (v2.4 - Zero-Symlink Persistence, Account Reconciliation, Restore Round-Trip, Cookie Port Gateway)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
@@ -201,7 +201,16 @@ jobs:
             [ "$status" = "active" ]
           done
 
-          echo "All v2.3 CI smoke tests passed!"
+          echo "Checking system accounts and dpkg health after restore..."
+          docker exec ci-test-restore bash -c '
+            getent group messagebus >/dev/null
+            getent passwd messagebus >/dev/null
+            dpkg --audit
+            apt-get update && apt-get install -y --no-install-recommends tree
+            command -v tree >/dev/null
+          '
+
+          echo "All v2.4 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

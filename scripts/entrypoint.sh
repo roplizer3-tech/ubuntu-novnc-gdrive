@@ -82,12 +82,17 @@ echo "[entrypoint] Checking Google Drive restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.3')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.4')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
   SAME_FS="true"
 fi
+
+# Snapshot base-image accounts before /persist/etc overwrites /etc
+mkdir -p /run/base-etc
+cp -a /etc/passwd /run/base-etc/passwd
+cp -a /etc/group /run/base-etc/group
 
 PERSIST_DIRS=(
   "/root"
@@ -113,9 +118,6 @@ if [ "$SAME_FS" = "true" ]; then
   for dir in "${PERSIST_DIRS[@]}"; do
     target="/persist${dir}"
     if [ -e "$target" ]; then
-      if [ "$IMAGE_VER" != "$PERSIST_VER" ] && [ -d "$dir" ] && [ ! -L "$dir" ]; then
-        cp -a --update=none "${dir}/." "${target}/"
-      fi
       rm -rf "$dir"
       mkdir -p "$(dirname "$dir")"
       mv "$target" "$dir"
@@ -173,6 +175,42 @@ else
   fi
 
   cp -a /persist/.image_version /run/persist-meta/.image_version 2>/dev/null || echo "$IMAGE_VER" > /run/persist-meta/.image_version
+fi
+
+# Reconcile any new system groups/users from base image missing in restored /etc
+while IFS=: read -r gname _ gid _; do
+  [ -z "${gname:-}" ] && continue
+  if ! getent group "$gname" >/dev/null 2>&1; then
+    groupadd -r "$gname" 2>/dev/null || true
+  fi
+done < /run/base-etc/group
+
+while IFS=: read -r uname _ uid gid _ uhome ushell; do
+  [ -z "${uname:-}" ] && continue
+  if ! getent passwd "$uname" >/dev/null 2>&1; then
+    gname="$(awk -F: -v g="$gid" '$3==g {print $1; exit}' /run/base-etc/group)"
+    if [ -n "$gname" ] && getent group "$gname" >/dev/null 2>&1; then
+      useradd -r -g "$gname" -d "${uhome:-/nonexistent}" -s "${ushell:-/usr/sbin/nologin}" -M "$uname" 2>/dev/null || true
+    else
+      useradd -r -d "${uhome:-/nonexistent}" -s "${ushell:-/usr/sbin/nologin}" -M "$uname" 2>/dev/null || true
+    fi
+  fi
+done < /run/base-etc/passwd
+rm -rf /run/base-etc
+
+# Guard against orphaned entries in dpkg statoverride
+if [ -f /var/lib/dpkg/statoverride ]; then
+  tmp_so="$(mktemp)"
+  while IFS=' ' read -r so_user so_group so_mode so_path; do
+    [ -z "${so_user:-}" ] && continue
+    if getent passwd "$so_user" >/dev/null 2>&1 && getent group "$so_group" >/dev/null 2>&1; then
+      printf '%s %s %s %s\n' "$so_user" "$so_group" "$so_mode" "$so_path" >> "$tmp_so"
+    else
+      echo "[entrypoint] Removing orphaned dpkg statoverride entry: $so_user $so_group $so_mode $so_path"
+    fi
+  done < /var/lib/dpkg/statoverride
+  mv "$tmp_so" /var/lib/dpkg/statoverride
+  chmod 644 /var/lib/dpkg/statoverride
 fi
 
 # 6. Ensure nginx & gateway dirs, simulated systemd tools, CLI helpers, and units
