@@ -100,18 +100,18 @@ jobs:
             loginctl enable-linger root
 
             mkdir -p /root/.config/systemd/user
-            cat > /root/.config/systemd/user/ci-user-demo.service <<EOF
-[Unit]
-Description=CI User Demo Service
-
-[Service]
-Type=simple
-Environment="DEMO_VAR=hello_user"
-ExecStart=/usr/bin/python3 -m http.server 9002 --bind 127.0.0.1
-
-[Install]
-WantedBy=default.target
-EOF
+            printf "%s\n" \
+              "[Unit]" \
+              "Description=CI User Demo Service" \
+              "" \
+              "[Service]" \
+              "Type=simple" \
+              "Environment=\"DEMO_VAR=hello_user\"" \
+              "ExecStart=/usr/bin/python3 -m http.server 9002 --bind 127.0.0.1" \
+              "" \
+              "[Install]" \
+              "WantedBy=default.target" \
+              > /root/.config/systemd/user/ci-user-demo.service
             systemctl --user daemon-reload
             systemctl --user enable --now ci-user-demo.service
             systemctl --user is-active --quiet ci-user-demo.service
