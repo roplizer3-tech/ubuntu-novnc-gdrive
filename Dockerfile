@@ -190,7 +190,7 @@ COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.des
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN echo "v2.9" > /system-init/.image_version \
+RUN echo "v2.10" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \

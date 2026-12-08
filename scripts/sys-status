@@ -6,7 +6,7 @@ if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
 fi
 
 echo "============================================================"
-echo "  Ubuntu Minimal Container Dashboard (v2.9)"
+echo "  Ubuntu Minimal Container Dashboard (v2.10)"
 echo "============================================================"
 echo "Hostname : $(hostname)"
 echo "OS       : $(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-Ubuntu 24.04}" || echo "Ubuntu 24.04")"

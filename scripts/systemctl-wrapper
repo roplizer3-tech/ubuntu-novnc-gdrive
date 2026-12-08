@@ -40,7 +40,7 @@ def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
             opts["machine"] = argv[i]
         elif a.startswith("--machine="):
             opts["machine"] = a.split("=", 1)[1]
-        elif a in ("--no-ask-password", "--no-pager", "--full", "-l", "--all", "-a", "--force", "-f", "--runtime"):
+        elif a in ("--no-ask-password", "--no-pager", "--no-page", "--full", "-l", "--all", "-a", "--force", "-f", "--runtime"):
             if a in ("--full", "-l", "--all", "-a", "--force", "-f"):
                 opts["raw_clean"].append(a)
         elif a in ("--quiet", "-q"):
@@ -103,7 +103,7 @@ def handle_show(opts: dict, units: list[str], user_mode: bool, home: str) -> int
                 if res2 is not None:
                     res = res2
             val = res[1] if res is not None else ""
-            sval = format_show_val(val)
+            sval = shim.format_usec(val) if p.endswith("USec") and isinstance(val, int) else format_show_val(val)
             print(sval if opts["value"] else f"{p}={sval}")
     return 0
 

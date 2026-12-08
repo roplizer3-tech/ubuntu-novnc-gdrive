@@ -154,6 +154,59 @@ def _parse_env_assignments(val: str) -> List[str]:
     return [t for t in tokens if "=" in t]
 
 
+def parse_duration_usec(val: str, default_usec: int) -> int:
+    s = val.strip().lower()
+    if not s:
+        return default_usec
+    if s == "infinity":
+        return (1 << 64) - 1
+    if s.isdigit():
+        return int(s) * 1_000_000
+    total_usec = 0
+    matches = re.findall(r"(\d+(?:\.\d+)?)\s*(usec|us|msec|ms|sec|s|min|m|hr|h)?", s)
+    matched_any = False
+    for num_str, unit in matches:
+        if not num_str:
+            continue
+        matched_any = True
+        num = float(num_str)
+        if unit in ("us", "usec"):
+            total_usec += int(num)
+        elif unit in ("ms", "msec"):
+            total_usec += int(num * 1_000)
+        elif unit in ("", "s", "sec"):
+            total_usec += int(num * 1_000_000)
+        elif unit in ("m", "min"):
+            total_usec += int(num * 60 * 1_000_000)
+        elif unit in ("h", "hr"):
+            total_usec += int(num * 3600 * 1_000_000)
+    return total_usec if matched_any else default_usec
+
+
+def format_usec(usec: int) -> str:
+    if usec <= 0:
+        return "0"
+    if usec >= (1 << 63):
+        return "infinity"
+    if usec < 1_000_000:
+        if usec % 1000 == 0:
+            return f"{usec // 1000}ms"
+        return f"{usec}us"
+    secs, rem_usec = divmod(usec, 1_000_000)
+    if rem_usec:
+        return f"{secs}s"
+    mins, rem_secs = divmod(secs, 60)
+    hrs, rem_mins = divmod(mins, 60)
+    parts: List[str] = []
+    if hrs:
+        parts.append(f"{hrs}h")
+    if rem_mins:
+        parts.append(f"{rem_mins}min")
+    if rem_secs:
+        parts.append(f"{rem_secs}s")
+    return " ".join(parts) if parts else "0"
+
+
 def load_unit_config(unit: str, user_mode: bool = True, home: Optional[str] = None) -> Optional[Dict[str, Any]]:
     unit = normalize_unit_name(unit)
     frag = find_unit_file(unit, user_mode=user_mode, home=home)
@@ -177,6 +230,16 @@ def load_unit_config(unit: str, user_mode: bool = True, home: Optional[str] = No
         "exec_start_pre": [],
         "exec_start": [],
         "wanted_by": ["default.target" if user_mode else "multi-user.target"],
+        "after": [],
+        "wants": [],
+        "start_limit_burst": 5,
+        "start_limit_interval_usec": 10_000_000,
+        "restart_usec": 100_000,
+        "timeout_stop_usec": 90_000_000,
+        "timeout_start_usec": 90_000_000,
+        "delegate": False,
+        "delegate_subgroup": "",
+        "oom_policy": "stop",
     }
 
     for p in [frag] + dropins:
@@ -184,11 +247,34 @@ def load_unit_config(unit: str, user_mode: bool = True, home: Optional[str] = No
             if section == "Unit":
                 if key == "Description":
                     cfg["description"] = val
+                elif key == "After":
+                    cfg["after"] = cfg["after"] + val.split() if val else []
+                elif key == "Wants":
+                    cfg["wants"] = cfg["wants"] + val.split() if val else []
+                elif key == "StartLimitBurst":
+                    try:
+                        cfg["start_limit_burst"] = int(val)
+                    except ValueError:
+                        pass
+                elif key in ("StartLimitIntervalSec", "StartLimitInterval"):
+                    cfg["start_limit_interval_usec"] = parse_duration_usec(val, 10_000_000)
             elif section == "Service":
                 if key == "Type":
                     cfg["type"] = val or "simple"
                 elif key == "Restart":
                     cfg["restart"] = val or "no"
+                elif key == "RestartSec":
+                    cfg["restart_usec"] = parse_duration_usec(val, 100_000)
+                elif key == "TimeoutStopSec":
+                    cfg["timeout_stop_usec"] = parse_duration_usec(val, 90_000_000)
+                elif key == "TimeoutStartSec":
+                    cfg["timeout_start_usec"] = parse_duration_usec(val, 90_000_000)
+                elif key == "Delegate":
+                    cfg["delegate"] = val.lower() in ("1", "yes", "true", "on")
+                elif key == "DelegateSubgroup":
+                    cfg["delegate_subgroup"] = val
+                elif key == "OOMPolicy":
+                    cfg["oom_policy"] = val or "stop"
                 elif key == "KillMode":
                     cfg["kill_mode"] = val or "control-group"
                 elif key == "User":
@@ -601,8 +687,15 @@ def get_unit_property(
             "FragmentPath": ("s", cfg["fragment_path"] if cfg else ""),
             "DropInPaths": ("as", cfg["dropin_paths"] if cfg else []),
             "NeedDaemonReload": ("b", False),
-            "StartLimitBurst": ("u", 5),
-            "StartLimitIntervalUSec": ("t", 10_000_000),
+            "CanStart": ("b", True),
+            "CanStop": ("b", True),
+            "CanReload": ("b", False),
+            "RefuseManualStart": ("b", False),
+            "RefuseManualStop": ("b", False),
+            "After": ("as", cfg["after"] if cfg else []),
+            "Wants": ("as", cfg["wants"] if cfg else []),
+            "StartLimitBurst": ("u", cfg["start_limit_burst"] if cfg else 5),
+            "StartLimitIntervalUSec": ("t", cfg["start_limit_interval_usec"] if cfg else 10_000_000),
             "StartLimitAction": ("s", "none"),
             "ConditionResult": ("b", True),
             "AssertResult": ("b", True),
@@ -641,6 +734,12 @@ def get_unit_property(
         mapping = {
             "Type": ("s", cfg["type"] if cfg else "simple"),
             "Restart": ("s", cfg["restart"] if cfg else "no"),
+            "RestartUSec": ("t", cfg["restart_usec"] if cfg else 100_000),
+            "TimeoutStopUSec": ("t", cfg["timeout_stop_usec"] if cfg else 90_000_000),
+            "TimeoutStartUSec": ("t", cfg["timeout_start_usec"] if cfg else 90_000_000),
+            "Delegate": ("b", cfg["delegate"] if cfg else False),
+            "DelegateSubgroup": ("s", cfg["delegate_subgroup"] if cfg else ""),
+            "OOMPolicy": ("s", cfg["oom_policy"] if cfg else "stop"),
             "Result": ("s", "success"),
             "NRestarts": ("u", 0),
             "MainPID": ("u", pid),
@@ -668,8 +767,9 @@ def get_unit_property(
             "BindPaths": ("a(ssbt)", []),
             "BindReadOnlyPaths": ("a(ssbt)", []),
             "TemporaryFileSystem": ("a(ss)", []),
-            "MountImages": ("a(sba(ss))", []),
+            "MountImages": ("a(ssba(ss))", []),
             "ExtensionImages": ("a(sba(ss))", []),
+            "ExtensionDirectories": ("as", []),
             "InaccessiblePaths": ("as", []),
             "ReadOnlyPaths": ("as", []),
             "ReadWritePaths": ("as", []),

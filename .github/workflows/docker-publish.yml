@@ -109,9 +109,15 @@ jobs:
             printf "%s\n" \
               "[Unit]" \
               "Description=CI User Demo Service" \
+              "After=network-online.target" \
+              "Wants=network-online.target" \
               "" \
               "[Service]" \
               "Type=simple" \
+              "RestartSec=5" \
+              "TimeoutStopSec=330" \
+              "Delegate=yes" \
+              "DelegateSubgroup=gateway" \
               "Environment=\"DEMO_VAR=hello_user\"" \
               "ExecStart=/usr/bin/python3 -m http.server 9002 --bind 127.0.0.1" \
               "" \
@@ -125,7 +131,18 @@ jobs:
             echo "UNIT_OBJ=$UNIT_OBJ"
             [ "$UNIT_OBJ" = "/org/freedesktop/systemd1/unit/ci_2duser_2ddemo_2eservice" ]
             busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit Id ActiveState FragmentPath | grep -q "ci-user-demo.service"
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit FragmentPath DropInPaths NeedDaemonReload LoadState UnitFileState ActiveState CanStart RefuseManualStart | grep -q '"type":"b","data":true'
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit FragmentPath DropInPaths NeedDaemonReload LoadState UnitFileState ActiveState CanStart RefuseManualStart | grep -q '"type":"b","data":false'
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MountImages ExtensionDirectories | grep -q '"type":"a(ssba(ss))"'
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MountImages ExtensionDirectories | grep -q '"type":"as"'
             busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MainPID ExecStart | grep -q "python3"
+            SHOW_OUT=$(systemctl --user show ci-user-demo.service --no-page --property After,Wants,RestartUSec,TimeoutStopUSec,Delegate,DelegateSubgroup)
+            echo "$SHOW_OUT" | grep -q "After=network-online.target"
+            echo "$SHOW_OUT" | grep -q "Wants=network-online.target"
+            echo "$SHOW_OUT" | grep -q "RestartUSec=5s"
+            echo "$SHOW_OUT" | grep -q "TimeoutStopUSec=5min 30s"
+            echo "$SHOW_OUT" | grep -q "Delegate=yes"
+            echo "$SHOW_OUT" | grep -q "DelegateSubgroup=gateway"
             systemctl --user disable --now ci-user-demo.service
             rm -f /root/.config/systemd/user/ci-user-demo.service
           '
@@ -266,7 +283,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v2.9 CI smoke tests passed!"
+          echo "All v2.10 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
