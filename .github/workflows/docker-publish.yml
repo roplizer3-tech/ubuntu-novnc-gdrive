@@ -131,10 +131,10 @@ jobs:
             echo "UNIT_OBJ=$UNIT_OBJ"
             [ "$UNIT_OBJ" = "/org/freedesktop/systemd1/unit/ci_2duser_2ddemo_2eservice" ]
             busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit Id ActiveState FragmentPath | grep -q "ci-user-demo.service"
-            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit FragmentPath DropInPaths NeedDaemonReload LoadState UnitFileState ActiveState CanStart RefuseManualStart | grep -q '"type":"b","data":true'
-            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit FragmentPath DropInPaths NeedDaemonReload LoadState UnitFileState ActiveState CanStart RefuseManualStart | grep -q '"type":"b","data":false'
-            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MountImages ExtensionDirectories | grep -q '"type":"a(ssba(ss))"'
-            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MountImages ExtensionDirectories | grep -q '"type":"as"'
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit FragmentPath DropInPaths NeedDaemonReload LoadState UnitFileState ActiveState CanStart RefuseManualStart | grep -q "\"type\":\"b\",\"data\":true"
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit FragmentPath DropInPaths NeedDaemonReload LoadState UnitFileState ActiveState CanStart RefuseManualStart | grep -q "\"type\":\"b\",\"data\":false"
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MountImages ExtensionDirectories | grep -q "\"type\":\"a(ssba(ss))\""
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MountImages ExtensionDirectories | grep -q "\"type\":\"as\""
             busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MainPID ExecStart | grep -q "python3"
             SHOW_OUT=$(systemctl --user show ci-user-demo.service --no-page --property After,Wants,RestartUSec,TimeoutStopUSec,Delegate,DelegateSubgroup)
             echo "$SHOW_OUT" | grep -q "After=network-online.target"
