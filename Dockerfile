@@ -128,6 +128,17 @@ RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /t
     && chmod +x /system-init/bin/rclone \
     && rm -rf /tmp/rclone.zip /tmp/rclone_extract
 
+# Install latest static Tailscale client & daemon (userspace-networking + Funnel)
+RUN TS_TARBALL="$(curl -fsSL 'https://pkgs.tailscale.com/stable/?mode=json' | jq -r '.Tarballs.amd64')" \
+    && curl -fsSL "https://pkgs.tailscale.com/stable/${TS_TARBALL}" -o /tmp/tailscale.tgz \
+    && tar -xzf /tmp/tailscale.tgz -C /tmp \
+    && cp /tmp/tailscale_*_amd64/tailscale /system-init/bin/tailscale \
+    && cp /tmp/tailscale_*_amd64/tailscaled /system-init/bin/tailscaled \
+    && chmod +x /system-init/bin/tailscale /system-init/bin/tailscaled \
+    && ln -sfn /system-init/bin/tailscale /usr/bin/tailscale \
+    && ln -sfn /system-init/bin/tailscaled /usr/sbin/tailscaled \
+    && rm -rf /tmp/tailscale.tgz /tmp/tailscale_*_amd64
+
 # Install rock-solid noVNC v1.5.0
 RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o /tmp/novnc.tar.gz \
     && tar -xzf /tmp/novnc.tar.gz -C /tmp \
@@ -158,6 +169,7 @@ COPY scripts/xstartup /system-init/scripts/xstartup
 COPY scripts/start-xvnc.sh /system-init/scripts/start-xvnc.sh
 COPY scripts/start-novnc.sh /system-init/scripts/start-novnc.sh
 COPY scripts/start-gateway-nginx.sh /system-init/scripts/start-gateway-nginx.sh
+COPY scripts/start-tailscale.sh /system-init/scripts/start-tailscale.sh
 COPY scripts/entrypoint.sh /system-init/scripts/entrypoint.sh
 COPY scripts/hostnamectl /system-init/bin/hostnamectl
 COPY scripts/timedatectl /system-init/bin/timedatectl
@@ -178,11 +190,13 @@ COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.des
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN echo "v2.7" > /system-init/.image_version \
+RUN echo "v2.8" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \
-    && ln -sfn /system-init/bin/loginctl /usr/bin/loginctl
+    && ln -sfn /system-init/bin/loginctl /usr/bin/loginctl \
+    && ln -sfn /system-init/bin/tailscale /usr/bin/tailscale \
+    && ln -sfn /system-init/bin/tailscaled /usr/sbin/tailscaled
 
 EXPOSE 6080
 

@@ -92,9 +92,9 @@ do_backup() {
     set -e
   else
     echo "[gdrive-persist] Streaming real-directory backup to '${REMOTE_ARCHIVE}'..."
-    mkdir -p "$META_DIR"
+    mkdir -p "$META_DIR" /var/lib/tailscale
     if [ ! -f "${META_DIR}/.image_version" ]; then
-      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v2.3" > "${META_DIR}/.image_version"
+      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v2.8" > "${META_DIR}/.image_version"
     fi
 
     "$RCLONE_BIN" mkdir --config "$RCLONE_CONF" "$REMOTE_BASE" >/dev/null 2>&1 || true
@@ -107,7 +107,7 @@ do_backup() {
       --exclude='./etc/hosts' \
       -C "$META_DIR" ./.image_version \
       -C / \
-      ./usr ./root ./home ./opt ./var/lib/apt ./var/lib/dpkg ./etc \
+      ./usr ./root ./home ./opt ./var/lib/apt ./var/lib/dpkg ./var/lib/tailscale ./etc \
       | "$RCLONE_BIN" rcat --config "$RCLONE_CONF" \
           --buffer-size 4M --transfers 1 --drive-chunk-size 16M \
           "$REMOTE_TMP"

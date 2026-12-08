@@ -68,13 +68,21 @@ EXTRA_ROUTES='${EXTRA_ROUTES:-}'
 EOF
 chmod 600 /run/secrets/runtime.env
 
+cat > /run/secrets/tailscale.env <<EOF
+TAILSCALE_API_KEY='${TAILSCALE_API_KEY:-}'
+TAILSCALE_AUTHKEY='${TAILSCALE_AUTHKEY:-}'
+TAILSCALE_HOSTNAME='${TAILSCALE_HOSTNAME:-}'
+TAILSCALE_FUNNEL='${TAILSCALE_FUNNEL:-false}'
+EOF
+chmod 600 /run/secrets/tailscale.env
+
 if [ -n "${TZ:-}" ] && [ -f "/usr/share/zoneinfo/${TZ}" ]; then
   ln -sfn "/usr/share/zoneinfo/${TZ}" /etc/localtime
   echo "$TZ" > /etc/timezone
 fi
 
 # Unset secrets from main environment before restoring/launching services
-unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD VNC_PASS
+unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD VNC_PASS TAILSCALE_API_KEY TAILSCALE_AUTHKEY
 
 # 2. Restore /persist from Google Drive if available
 echo "[entrypoint] Checking Google Drive restore..."
@@ -82,7 +90,7 @@ echo "[entrypoint] Checking Google Drive restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.7')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.8')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
@@ -100,6 +108,7 @@ PERSIST_DIRS=(
   "/opt"
   "/var/lib/apt"
   "/var/lib/dpkg"
+  "/var/lib/tailscale"
 )
 
 if [ "$SAME_FS" = "true" ]; then
@@ -240,6 +249,8 @@ ln -sfn /system-init/bin/sys-status /usr/local/bin/sys-status
 ln -sfn /system-init/bin/route /usr/local/bin/route
 ln -sfn /system-init/gateway/port_gateway.py /usr/local/bin/port-gateway
 ln -sfn /system-init/bin/rclone /usr/local/bin/rclone
+ln -sfn /system-init/bin/tailscale /usr/bin/tailscale
+ln -sfn /system-init/bin/tailscaled /usr/sbin/tailscaled
 
 cat > /usr/local/bin/backup-now <<'EOF'
 #!/usr/bin/env bash
@@ -278,14 +289,14 @@ done
 echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
 sleep 1
-/system-init/bin/systemctl start xvnc.service novnc.service port-gateway.service gateway-nginx.service gdrive-backup.service
+/system-init/bin/systemctl start xvnc.service novnc.service port-gateway.service gateway-nginx.service tailscale.service gdrive-backup.service
 
 # Start any additional user-enabled system units
 for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
   case "$unit_name" in
-    cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|gdrive-backup.service) continue ;;
+    cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|tailscale.service|gdrive-backup.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done
@@ -302,7 +313,7 @@ echo "[entrypoint] All services started."
 cleanup() {
   echo "[entrypoint] Caught shutdown signal; running final backup..."
   /system-init/scripts/gdrive-persist.sh backup || true
-  /system-init/bin/systemctl stop gateway-nginx.service port-gateway.service novnc.service xvnc.service gdrive-backup.service cproc-sync.service || true
+  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service novnc.service xvnc.service gdrive-backup.service cproc-sync.service || true
   exit 0
 }
 trap cleanup TERM INT
