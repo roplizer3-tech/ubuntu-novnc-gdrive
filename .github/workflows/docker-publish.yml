@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v2.5 - Versioned noVNC v1.5.0 /_novnc/v15/, No-Store Headers, Zero-Symlink Persistence)"
+      - name: "Run CI Smoke Tests (v2.6 - Full busctl, systemctl --user, loginctl, Versioned noVNC, Zero-Symlink Persistence)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
@@ -87,6 +87,42 @@ jobs:
           docker exec ci-test hostnamectl
           docker exec ci-test timedatectl
           docker exec ci-test sys-status >/dev/null
+
+          echo "Checking busctl, loginctl, and systemctl --user lifecycle..."
+          docker exec ci-test bash -c '
+            set -e
+            systemctl --version | grep -q "systemd 255"
+            systemctl --user status >/dev/null
+            systemctl --user show --property=Version | grep -q "Version=255.4"
+            busctl --user --auto-start=no get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Version | grep -q "^s \"255.4"
+            busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s org.freedesktop.systemd1 | grep -q "\"data\":\[\":1.1\"\]"
+            busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixUser s :1.1 | grep -q "\"data\":\[0\]"
+            loginctl enable-linger root
+
+            mkdir -p /root/.config/systemd/user
+            cat > /root/.config/systemd/user/ci-user-demo.service <<EOF
+[Unit]
+Description=CI User Demo Service
+
+[Service]
+Type=simple
+Environment="DEMO_VAR=hello_user"
+ExecStart=/usr/bin/python3 -m http.server 9002 --bind 127.0.0.1
+
+[Install]
+WantedBy=default.target
+EOF
+            systemctl --user daemon-reload
+            systemctl --user enable --now ci-user-demo.service
+            systemctl --user is-active --quiet ci-user-demo.service
+            UNIT_OBJ=$(busctl --user --json=short call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager GetUnit s ci-user-demo.service | python3 -c "import json,sys; print(json.load(sys.stdin)[\"data\"][0])")
+            echo "UNIT_OBJ=$UNIT_OBJ"
+            [ "$UNIT_OBJ" = "/org/freedesktop/systemd1/unit/ci_2duser_2ddemo_2eservice" ]
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Unit Id ActiveState FragmentPath | grep -q "ci-user-demo.service"
+            busctl --user --json=short get-property org.freedesktop.systemd1 "$UNIT_OBJ" org.freedesktop.systemd1.Service MainPID ExecStart | grep -q "python3"
+            systemctl --user disable --now ci-user-demo.service
+            rm -f /root/.config/systemd/user/ci-user-demo.service
+          '
 
           echo "Checking Port Gateway HTML login & cookie session auth..."
           LOGIN_HTML=$(curl -sf http://127.0.0.1:6080/_proxy/)
@@ -212,7 +248,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v2.5 CI smoke tests passed!"
+          echo "All v2.6 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

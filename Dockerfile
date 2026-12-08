@@ -133,19 +133,22 @@ RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.5.0
 
 # Install full docker-systemctl-replacement (systemctl + journalctl) and tmpfiles/sysusers shims
-RUN curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/systemctl3.py -o /system-init/bin/systemctl \
+RUN curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/systemctl3.py -o /system-init/bin/systemctl3-core.py \
     && curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/journalctl3.py -o /system-init/bin/journalctl \
     && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-tmpfiles \
     && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-sysusers \
-    && chmod +x /system-init/bin/systemctl /system-init/bin/journalctl /system-init/bin/systemd-tmpfiles /system-init/bin/systemd-sysusers \
-    && ln -sfn /system-init/bin/systemctl /system-init/bin/systemctl3.py \
-    && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
-    && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl3.py \
+    && chmod +x /system-init/bin/systemctl3-core.py /system-init/bin/journalctl /system-init/bin/systemd-tmpfiles /system-init/bin/systemd-sysusers \
+    && ln -sfn /system-init/bin/systemctl3-core.py /system-init/bin/systemctl3.py \
+    && ln -sfn /system-init/bin/systemctl3-core.py /usr/bin/systemctl3.py \
     && ln -sfn /system-init/bin/journalctl /usr/bin/journalctl \
     && ln -sfn /system-init/bin/systemd-tmpfiles /usr/bin/systemd-tmpfiles \
     && ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers
 
 COPY --from=builder /build/libcgroup_proc.so /system-init/lib/libcgroup_proc.so
+COPY systemd/systemd_shim.py /system-init/lib/systemd_shim.py
+COPY scripts/systemctl-wrapper /system-init/bin/systemctl
+COPY scripts/busctl /system-init/bin/busctl
+COPY scripts/loginctl /system-init/bin/loginctl
 COPY isolation/cproc-sync.py /system-init/scripts/cproc-sync.py
 COPY scripts/gdrive-persist.sh /system-init/scripts/gdrive-persist.sh
 COPY scripts/xstartup /system-init/scripts/xstartup
@@ -172,8 +175,11 @@ COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.des
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN echo "v2.5" > /system-init/.image_version \
-    && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop
+RUN echo "v2.6" > /system-init/.image_version \
+    && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
+    && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
+    && ln -sfn /system-init/bin/busctl /usr/bin/busctl \
+    && ln -sfn /system-init/bin/loginctl /usr/bin/loginctl
 
 EXPOSE 6080
 

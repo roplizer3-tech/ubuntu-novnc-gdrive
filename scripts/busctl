@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Minimal busctl implementation supporting systemd1 D-Bus queries for container apps."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+sys.path.insert(0, "/system-init/lib")
+import systemd_shim as shim  # noqa: E402
+
+
+def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
+    opts: dict = {
+        "user": False,
+        "system": False,
+        "machine": None,
+        "json_mode": None,
+    }
+    pos: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            pos.extend(argv[i + 1:])
+            break
+        elif a == "--user":
+            opts["user"] = True
+        elif a == "--system":
+            opts["system"] = True
+        elif a == "--machine" and i + 1 < len(argv):
+            i += 1
+            opts["machine"] = argv[i]
+        elif a.startswith("--machine="):
+            opts["machine"] = a.split("=", 1)[1]
+        elif a == "--json" and i + 1 < len(argv):
+            i += 1
+            opts["json_mode"] = argv[i]
+        elif a.startswith("--json="):
+            opts["json_mode"] = a.split("=", 1)[1]
+        elif a.startswith("--auto-start="):
+            pass
+        elif a in ("--auto-start", "--quiet", "-q", "--no-pager", "--verbose"):
+            pass
+        elif a.startswith("-"):
+            pass
+        else:
+            pos.append(a)
+        i += 1
+    return opts, pos
+
+
+def escape_legacy_str(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def format_legacy(sig: str, val: object) -> str:
+    if sig in ("s", "o"):
+        return f'{sig} "{escape_legacy_str(str(val))}"'
+    if sig in ("u", "i", "t", "x", "n", "q"):
+        return f"{sig} {int(val)}"
+    if sig == "b":
+        return f'b {"true" if val else "false"}'
+    if sig == "as":
+        items = list(val) if isinstance(val, (list, tuple)) else []
+        if not items:
+            return "as 0"
+        joined = " ".join(f'"{escape_legacy_str(str(x))}"' for x in items)
+        return f"as {len(items)} {joined}"
+    if sig == "ay":
+        items = list(val) if isinstance(val, (list, tuple)) else []
+        return f"ay {len(items)} " + " ".join(str(int(x)) for x in items)
+    return f"{sig} {json.dumps(val)}"
+
+
+def emit_property(sig: str, val: object, json_mode: str | None) -> None:
+    if json_mode in ("short", "pretty"):
+        indent = 2 if json_mode == "pretty" else None
+        print(json.dumps({"type": sig, "data": val}, indent=indent, separators=(",", ":") if not indent else None))
+    else:
+        print(format_legacy(sig, val))
+
+
+def emit_call_return(sig: str, val: object, json_mode: str | None) -> None:
+    if json_mode in ("short", "pretty"):
+        indent = 2 if json_mode == "pretty" else None
+        print(json.dumps({"type": sig, "data": [val]}, indent=indent, separators=(",", ":") if not indent else None))
+    else:
+        print(format_legacy(sig, val))
+
+
+def handle_get_property(opts: dict, args: list[str], user_mode: bool, home: str) -> int:
+    if len(args) < 4:
+        print("Too few arguments for get-property.", file=sys.stderr)
+        return 1
+    _dest, obj_path, iface = args[0], args[1], args[2]
+    props = args[3:]
+    jmode = opts["json_mode"]
+
+    if obj_path == "/org/freedesktop/systemd1" and iface == "org.freedesktop.systemd1.Manager":
+        for p in props:
+            sig, val = shim.get_manager_property(p, user_mode=user_mode, home=home)
+            emit_property(sig, val, jmode)
+        return 0
+
+    unit = shim.unit_from_object_path(obj_path)
+    if unit:
+        for p in props:
+            res = shim.get_unit_property(unit, iface, p, user_mode=user_mode, home=home)
+            if res is None:
+                print(f"Property {p} not found on interface {iface}.", file=sys.stderr)
+                return 1
+            emit_property(res[0], res[1], jmode)
+        return 0
+
+    print(f"Unknown object '{obj_path}'.", file=sys.stderr)
+    return 1
+
+
+def handle_call(opts: dict, args: list[str], user_mode: bool, home: str) -> int:
+    if len(args) < 4:
+        print("Too few arguments for call.", file=sys.stderr)
+        return 1
+    _dest, obj_path, iface, method = args[0], args[1], args[2], args[3]
+    call_sig = args[4] if len(args) > 4 else ""
+    call_args = args[5:] if len(args) > 5 else []
+    jmode = opts["json_mode"]
+
+    if iface == "org.freedesktop.DBus":
+        if method == "GetNameOwner":
+            emit_call_return("s", ":1.1", jmode)
+            return 0
+        if method == "GetConnectionUnixUser":
+            uid = 0 if home == "/root" else os.getuid()
+            emit_call_return("u", uid, jmode)
+            return 0
+
+    if iface == "org.freedesktop.systemd1.Manager":
+        if method in ("GetUnit", "LoadUnit", "GetUnitFileState", "GetUnitProcesses", "StartUnit", "StopUnit", "RestartUnit"):
+            if not call_args:
+                print(f"Missing unit argument for {method}.", file=sys.stderr)
+                return 1
+            unit = shim.normalize_unit_name(call_args[0])
+            cfg = shim.load_unit_config(unit, user_mode=user_mode, home=home)
+            active, _, _ = shim.is_unit_active(unit, user_mode=user_mode)
+
+            if method == "GetUnit":
+                if not cfg and not active:
+                    print(f"Call failed: Unit {unit} not loaded.", file=sys.stderr)
+                    return 1
+                emit_call_return("o", shim.unit_object_path(unit), jmode)
+                return 0
+
+            if method == "LoadUnit":
+                if not cfg and not active:
+                    print(f"Call failed: Unit {unit} not found.", file=sys.stderr)
+                    return 1
+                emit_call_return("o", shim.unit_object_path(unit), jmode)
+                return 0
+
+            if method == "GetUnitFileState":
+                if not cfg:
+                    print(f"Call failed: Unit file {unit} does not exist.", file=sys.stderr)
+                    return 1
+                en = "enabled" if shim.is_unit_enabled(unit, user_mode=user_mode, home=home) else "disabled"
+                emit_call_return("s", en, jmode)
+                return 0
+
+            if method == "GetUnitProcesses":
+                procs = shim.get_unit_processes(unit, user_mode=user_mode)
+                emit_call_return("a(sus)", procs, jmode)
+                return 0
+
+            if method == "StartUnit":
+                ok, msg = shim.start_unit(unit, user_mode=user_mode, home=home)
+                if not ok:
+                    print(f"Call failed: {msg}", file=sys.stderr)
+                    return 1
+                emit_call_return("o", "/org/freedesktop/systemd1/job/1", jmode)
+                return 0
+
+            if method == "StopUnit":
+                shim.stop_unit(unit, user_mode=user_mode)
+                emit_call_return("o", "/org/freedesktop/systemd1/job/2", jmode)
+                return 0
+
+            if method == "RestartUnit":
+                ok, msg = shim.restart_unit(unit, user_mode=user_mode, home=home)
+                if not ok:
+                    print(f"Call failed: {msg}", file=sys.stderr)
+                    return 1
+                emit_call_return("o", "/org/freedesktop/systemd1/job/3", jmode)
+                return 0
+
+        if method == "Reload":
+            if jmode in ("short", "pretty"):
+                print("")
+            return 0
+
+    if iface == "org.freedesktop.DBus.Properties" and method == "Get" and len(call_args) >= 2:
+        p_iface, prop = call_args[0], call_args[1]
+        if obj_path == "/org/freedesktop/systemd1" and p_iface == "org.freedesktop.systemd1.Manager":
+            sig, val = shim.get_manager_property(prop, user_mode=user_mode, home=home)
+            emit_call_return("v", {"type": sig, "data": val} if jmode else val, jmode)
+            return 0
+        unit = shim.unit_from_object_path(obj_path)
+        if unit:
+            res = shim.get_unit_property(unit, p_iface, prop, user_mode=user_mode, home=home)
+            if res:
+                emit_call_return("v", {"type": res[0], "data": res[1]} if jmode else res[1], jmode)
+                return 0
+
+    _ = call_sig
+    print(f"Unsupported D-Bus call: {iface}.{method} on {obj_path}", file=sys.stderr)
+    return 1
+
+
+def main() -> int:
+    opts, pos = parse_args(sys.argv[1:])
+    if not pos:
+        print("Usage: busctl [--user|--system] [--json=short] <get-property|call> ...", file=sys.stderr)
+        return 1
+
+    user_mode = opts["user"] or not opts["system"]
+    home = shim.resolve_home(opts["machine"])
+    cmd = pos[0]
+    args = pos[1:]
+
+    if cmd == "get-property":
+        return handle_get_property(opts, args, user_mode=user_mode, home=home)
+    if cmd == "call":
+        return handle_call(opts, args, user_mode=user_mode, home=home)
+    if cmd == "list":
+        print("org.freedesktop.DBus\norg.freedesktop.systemd1")
+        return 0
+    if cmd == "status":
+        return 0
+
+    print(f"Unknown command verb '{cmd}'.", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

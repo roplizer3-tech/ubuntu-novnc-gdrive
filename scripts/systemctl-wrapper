@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Wrapper around docker-systemctl-replacement adding full systemd --user & modern flag support."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, "/system-init/lib")
+import systemd_shim as shim  # noqa: E402
+
+CORE_SYSTEMCTL = "/system-init/bin/systemctl3-core.py"
+
+
+def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
+    opts: dict = {
+        "user": False,
+        "system": False,
+        "machine": None,
+        "quiet": False,
+        "now": False,
+        "value": False,
+        "version": False,
+        "properties": [],
+        "raw_clean": [],
+    }
+    pos: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            pos.extend(argv[i + 1:])
+            break
+        elif a == "--user":
+            opts["user"] = True
+        elif a == "--system":
+            opts["system"] = True
+        elif a == "--machine" and i + 1 < len(argv):
+            i += 1
+            opts["machine"] = argv[i]
+        elif a.startswith("--machine="):
+            opts["machine"] = a.split("=", 1)[1]
+        elif a in ("--no-ask-password", "--no-pager", "--full", "-l", "--all", "-a", "--force", "-f", "--runtime"):
+            if a in ("--full", "-l", "--all", "-a", "--force", "-f"):
+                opts["raw_clean"].append(a)
+        elif a in ("--quiet", "-q"):
+            opts["quiet"] = True
+            opts["raw_clean"].append(a)
+        elif a == "--now":
+            opts["now"] = True
+            opts["raw_clean"].append(a)
+        elif a == "--value":
+            opts["value"] = True
+        elif a == "--version":
+            opts["version"] = True
+        elif a in ("-p", "--property") and i + 1 < len(argv):
+            i += 1
+            opts["properties"].extend([x for x in argv[i].split(",") if x])
+        elif a.startswith("--property="):
+            opts["properties"].extend([x for x in a.split("=", 1)[1].split(",") if x])
+        elif a.startswith("-p") and len(a) > 2:
+            opts["properties"].extend([x for x in a[2:].split(",") if x])
+        elif a.startswith("-"):
+            opts["raw_clean"].append(a)
+        else:
+            pos.append(a)
+            opts["raw_clean"].append(a)
+        i += 1
+    return opts, pos
+
+
+def format_show_val(val: object) -> str:
+    if isinstance(val, bool):
+        return "yes" if val else "no"
+    if isinstance(val, list):
+        return " ".join(str(x) for x in val)
+    return str(val)
+
+
+def handle_show(opts: dict, units: list[str], user_mode: bool, home: str) -> int:
+    props = opts["properties"]
+    if not units:
+        if not props:
+            props = ["Version", "UnitPath", "Environment"]
+        for p in props:
+            _, val = shim.get_manager_property(p, user_mode=user_mode, home=home)
+            sval = format_show_val(val)
+            print(sval if opts["value"] else f"{p}={sval}")
+        return 0
+
+    for u in units:
+        uname = shim.normalize_unit_name(u)
+        if not props:
+            props = [
+                "Id", "Description", "LoadState", "ActiveState", "SubState",
+                "UnitFileState", "FragmentPath", "MainPID", "KillMode",
+                "TasksCurrent", "MemoryCurrent",
+            ]
+        for p in props:
+            res = shim.get_unit_property(uname, "org.freedesktop.systemd1.Unit", p, user_mode=user_mode, home=home)
+            if res is None or (res == ("s", "") and p not in ("Description", "FragmentPath")):
+                res2 = shim.get_unit_property(uname, "org.freedesktop.systemd1.Service", p, user_mode=user_mode, home=home)
+                if res2 is not None:
+                    res = res2
+            val = res[1] if res is not None else ""
+            sval = format_show_val(val)
+            print(sval if opts["value"] else f"{p}={sval}")
+    return 0
+
+
+def run_user_mode(opts: dict, pos: list[str]) -> int:
+    home = shim.resolve_home(opts["machine"])
+    shim.ensure_dirs(home)
+    if not pos:
+        pos = ["status"]
+
+    cmd = pos[0]
+    args = pos[1:]
+
+    if cmd == "daemon-reload":
+        return 0
+    if cmd == "reset-failed":
+        return 0
+    if cmd == "show-environment":
+        for k, v in sorted(os.environ.items()):
+            print(f"{k}={v}")
+        return 0
+    if cmd in ("set-environment", "unset-environment", "import-environment"):
+        return 0
+    if cmd == "show":
+        return handle_show(opts, args, user_mode=True, home=home)
+
+    if cmd == "status":
+        if not args:
+            print(f"● container-user\n    State: running\n     Jobs: 0 queued\n   Failed: 0 units")
+            return 0
+        rc = 0
+        for u in args:
+            uname = shim.normalize_unit_name(u)
+            cfg = shim.load_unit_config(uname, user_mode=True, home=home)
+            active, pid, _ = shim.is_unit_active(uname, user_mode=True)
+            if not cfg and not active:
+                print(f"Unit {uname} could not be found.", file=sys.stderr)
+                rc = 4
+                continue
+            loaded_str = f"loaded ({cfg['fragment_path']}; {'enabled' if shim.is_unit_enabled(uname, True, home) else 'disabled'})" if cfg else "not-found"
+            act_str = "active (running)" if active else "inactive (dead)"
+            print(f"● {uname} - {cfg['description'] if cfg else uname}")
+            print(f"     Loaded: {loaded_str}")
+            print(f"     Active: {act_str}")
+            if pid > 0:
+                print(f"   Main PID: {pid}")
+            if not active:
+                rc = 3
+        return rc
+
+    if cmd == "is-active":
+        if not args:
+            return 4
+        all_active = True
+        for u in args:
+            uname = shim.normalize_unit_name(u)
+            active, _, _ = shim.is_unit_active(uname, user_mode=True)
+            if not opts["quiet"]:
+                print("active" if active else "inactive")
+            if not active:
+                all_active = False
+        return 0 if all_active else 3
+
+    if cmd == "is-enabled":
+        if not args:
+            return 1
+        all_enabled = True
+        for u in args:
+            uname = shim.normalize_unit_name(u)
+            cfg = shim.load_unit_config(uname, user_mode=True, home=home)
+            en = shim.is_unit_enabled(uname, user_mode=True, home=home)
+            if not opts["quiet"]:
+                print("enabled" if en else ("disabled" if cfg else "not-found"))
+            if not en:
+                all_enabled = False
+        return 0 if all_enabled else 1
+
+    if cmd == "enable":
+        for u in args:
+            ok, msg = shim.enable_unit(u, user_mode=True, home=home)
+            if not ok:
+                print(msg, file=sys.stderr)
+                return 1
+            if opts["now"]:
+                ok2, msg2 = shim.start_unit(u, user_mode=True, home=home)
+                if not ok2:
+                    print(msg2, file=sys.stderr)
+                    return 1
+        return 0
+
+    if cmd == "disable":
+        for u in args:
+            if opts["now"]:
+                shim.stop_unit(u, user_mode=True)
+            shim.disable_unit(u, user_mode=True, home=home)
+        return 0
+
+    if cmd == "start":
+        for u in args:
+            ok, msg = shim.start_unit(u, user_mode=True, home=home)
+            if not ok:
+                print(msg, file=sys.stderr)
+                return 1
+        return 0
+
+    if cmd == "stop":
+        for u in args:
+            shim.stop_unit(u, user_mode=True)
+        return 0
+
+    if cmd in ("restart", "reload-or-restart", "try-restart", "reload"):
+        for u in args:
+            if cmd == "try-restart":
+                active, _, _ = shim.is_unit_active(u, user_mode=True)
+                if not active:
+                    continue
+            ok, msg = shim.restart_unit(u, user_mode=True, home=home)
+            if not ok:
+                print(msg, file=sys.stderr)
+                return 1
+        return 0
+
+    if cmd == "cat":
+        for u in args:
+            uname = shim.normalize_unit_name(u)
+            cfg = shim.load_unit_config(uname, user_mode=True, home=home)
+            if not cfg:
+                print(f"No files found for {uname}.", file=sys.stderr)
+                return 1
+            for fpath in [cfg["fragment_path"]] + cfg["dropin_paths"]:
+                print(f"# {fpath}")
+                with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                    print(f.read(), end="" if fpath != cfg["fragment_path"] else "\n")
+        return 0
+
+    if cmd == "list-units":
+        for uname in shim.list_all_units(user_mode=True, home=home):
+            active, _, _ = shim.is_unit_active(uname, user_mode=True)
+            cfg = shim.load_unit_config(uname, user_mode=True, home=home)
+            desc = cfg["description"] if cfg else uname
+            act = "active" if active else "inactive"
+            sub = "running" if active else "dead"
+            print(f"  {uname:40s} loaded {act:8s} {sub:8s} {desc}")
+        return 0
+
+    if cmd == "list-unit-files":
+        for uname in shim.list_all_units(user_mode=True, home=home):
+            en = "enabled" if shim.is_unit_enabled(uname, user_mode=True, home=home) else "disabled"
+            print(f"{uname:48s} {en:10s} enabled")
+        return 0
+
+    return 0
+
+
+def main() -> int:
+    opts, pos = parse_args(sys.argv[1:])
+
+    if opts["version"]:
+        print(f"systemd 255 ({shim.SYSTEMD_VERSION})\n+PAM +AUDIT +SELINUX -APPARMOR +IMA +SMACK +SECCOMP +GCRYPT +GNUTLS +OPENSSL")
+        return 0
+
+    if opts["user"]:
+        return run_user_mode(opts, pos)
+
+    if pos and pos[0] == "show" and (len(pos) == 1 or "Version" in opts["properties"]):
+        return handle_show(opts, pos[1:], user_mode=False, home="/root")
+
+    if pos and pos[0] == "daemon-reload":
+        return 0
+
+    if os.path.exists(CORE_SYSTEMCTL):
+        os.execv(sys.executable, [sys.executable, CORE_SYSTEMCTL] + opts["raw_clean"])
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

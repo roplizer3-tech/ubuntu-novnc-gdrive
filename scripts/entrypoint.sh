@@ -82,7 +82,7 @@ echo "[entrypoint] Checking Google Drive restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.5')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.6')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
@@ -214,11 +214,23 @@ if [ -f /var/lib/dpkg/statoverride ]; then
 fi
 
 # 6. Ensure nginx & gateway dirs, simulated systemd tools, CLI helpers, and units
-mkdir -p /etc/nginx/conf.d /etc/port-gateway /var/log/nginx /var/lib/nginx/body
+mkdir -p /etc/nginx/conf.d /etc/port-gateway /var/log/nginx /var/lib/nginx/body /run/systemd-user-pids /var/log/systemd-user /root/.config/systemd/user/default.target.wants
 chown -R www-data:www-data /var/log/nginx /var/lib/nginx
 
 ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
-ln -sfn /system-init/bin/systemctl /usr/bin/systemctl3.py
+ln -sfn /system-init/bin/systemctl3-core.py /system-init/bin/systemctl3.py
+ln -sfn /system-init/bin/systemctl3-core.py /usr/bin/systemctl3.py
+ln -sfn /system-init/bin/busctl /usr/bin/busctl
+ln -sfn /system-init/bin/loginctl /usr/bin/loginctl
+
+cat > /etc/profile.d/user-paths.sh <<'EOF'
+for d in "$HOME/.openclaw/bin" "$HOME/.local/bin" "$HOME/.npm-global/bin"; do
+  if [ -d "$d" ] && [[ ":$PATH:" != *":$d:"* ]]; then
+    export PATH="$d:$PATH"
+  fi
+done
+EOF
+chmod 644 /etc/profile.d/user-paths.sh
 ln -sfn /system-init/bin/journalctl /usr/bin/journalctl
 ln -sfn /system-init/bin/systemd-tmpfiles /usr/bin/systemd-tmpfiles
 ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers
@@ -268,7 +280,7 @@ echo "[entrypoint] Starting simulated systemd services..."
 sleep 1
 /system-init/bin/systemctl start xvnc.service novnc.service port-gateway.service gateway-nginx.service gdrive-backup.service
 
-# Start any additional user-enabled units
+# Start any additional user-enabled system units
 for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
@@ -276,6 +288,13 @@ for want in /etc/systemd/system/multi-user.target.wants/*.service; do
     cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|gdrive-backup.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
+done
+
+# Start any enabled user-scope units (~/.config/systemd/user/*.service)
+for uwant in /root/.config/systemd/user/*.wants/*.service; do
+  [ -e "$uwant" ] || continue
+  uunit="$(basename "$uwant")"
+  /system-init/bin/systemctl --user start "$uunit" || true
 done
 
 echo "[entrypoint] All services started."
@@ -298,6 +317,14 @@ while true; do
     if ! /system-init/bin/systemctl is-active "$svc" >/dev/null 2>&1; then
       echo "[entrypoint] Service $svc stopped; restarting..."
       /system-init/bin/systemctl start "$svc" || true
+    fi
+  done
+  for uwant in /root/.config/systemd/user/*.wants/*.service; do
+    [ -e "$uwant" ] || continue
+    usvc="$(basename "$uwant")"
+    if ! /system-init/bin/systemctl --user is-active --quiet "$usvc" >/dev/null 2>&1; then
+      echo "[entrypoint] User service $usvc stopped; restarting..."
+      /system-init/bin/systemctl --user start "$usvc" || true
     fi
   done
 done

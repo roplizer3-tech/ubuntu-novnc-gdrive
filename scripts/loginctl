@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cmd="${1:-}"
+case "$cmd" in
+  enable-linger|disable-linger)
+    exit 0
+    ;;
+  show-user)
+    printf 'UID=0\nGID=0\nName=root\nState=active\nLinger=yes\n'
+    exit 0
+    ;;
+  list-users)
+    printf 'UID USER LINGER STATE\n  0 root yes    active\n'
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
