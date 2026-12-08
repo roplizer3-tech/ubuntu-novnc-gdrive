@@ -129,6 +129,7 @@ RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /t
 RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o /tmp/novnc.tar.gz \
     && tar -xzf /tmp/novnc.tar.gz -C /tmp \
     && cp -a /tmp/noVNC-1.5.0/* /system-init/novnc/ \
+    && find /system-init/novnc -exec touch {} + \
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.5.0
 
 # Install full docker-systemctl-replacement (systemctl + journalctl) and tmpfiles/sysusers shims
@@ -171,7 +172,7 @@ COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.des
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN echo "v2.4" > /system-init/.image_version \
+RUN echo "v2.5" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop
 
 EXPOSE 6080

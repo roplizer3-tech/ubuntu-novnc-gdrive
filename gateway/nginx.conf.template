@@ -28,11 +28,25 @@ http {
         listen __PORT__;
 
         location = / {
-            return 302 /_novnc/vnc.html?path=_novnc/websockify&autoconnect=true&resize=__VNC_RESIZE__&quality=__VNC_QUALITY__&compression=__VNC_COMPRESSION__&show_dot=true&reconnect=true&reconnect_delay=1500;
+            return 302 /_novnc/v15/vnc.html?path=_novnc/websockify&autoconnect=true&resize=__VNC_RESIZE__&quality=__VNC_QUALITY__&compression=__VNC_COMPRESSION__&show_dot=true&reconnect=true&reconnect_delay=1500;
         }
 
         location = /vnc.html {
-            return 302 /_novnc/vnc.html$is_args$args;
+            return 302 /_novnc/v15/vnc.html$is_args$args;
+        }
+
+        location /_novnc/v15/ {
+            proxy_pass http://127.0.0.1:6081/;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_set_header If-Modified-Since "";
+            proxy_set_header If-None-Match "";
+            add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+            proxy_read_timeout 86400s;
+            proxy_send_timeout 86400s;
+            proxy_buffering off;
         }
 
         location /_novnc/ {
@@ -41,6 +55,9 @@ http {
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
             proxy_set_header Host $host;
+            proxy_set_header If-Modified-Since "";
+            proxy_set_header If-None-Match "";
+            add_header Cache-Control "no-store, no-cache, must-revalidate" always;
             proxy_read_timeout 86400s;
             proxy_send_timeout 86400s;
             proxy_buffering off;

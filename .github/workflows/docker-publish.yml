@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v2.4 - Zero-Symlink Persistence, Account Reconciliation, Restore Round-Trip, Cookie Port Gateway)"
+      - name: "Run CI Smoke Tests (v2.5 - Versioned noVNC v1.5.0 /_novnc/v15/, No-Store Headers, Zero-Symlink Persistence)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
@@ -73,7 +73,9 @@ jobs:
           done
 
           ROOT_HDR=$(curl -sI http://127.0.0.1:6080/)
-          echo "$ROOT_HDR" | grep -qi "location: /_novnc/vnc.html"
+          echo "$ROOT_HDR" | grep -qi "location: /_novnc/v15/vnc.html"
+          UIJS_HDR=$(curl -sfI http://127.0.0.1:6080/_novnc/v15/app/ui.js)
+          echo "$UIJS_HDR" | grep -qi "cache-control:.*no-store"
 
           echo "Checking simulated systemd suite..."
           for svc in cproc-sync xvnc novnc port-gateway gateway-nginx gdrive-backup; do
@@ -210,7 +212,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v2.4 CI smoke tests passed!"
+          echo "All v2.5 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
