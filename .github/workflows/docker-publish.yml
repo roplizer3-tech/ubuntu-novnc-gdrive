@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v2.6 - Full busctl, systemctl --user, loginctl, Versioned noVNC, Zero-Symlink Persistence)"
+      - name: "Run CI Smoke Tests (v2.7 - Unlocked gnome-keyring, full busctl/systemctl --user, Versioned noVNC, Zero-Symlink Persistence)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-gdrive
@@ -185,6 +185,18 @@ jobs:
             exit 1
           fi
 
+          echo "Checking unlocked gnome-keyring Secret Service..."
+          docker exec ci-test bash -c '
+            set -e
+            pid=$(pgrep -f openbox | head -n1)
+            DBUS_ADDR=$(tr "\0" "\n" < /proc/$pid/environ | grep "^DBUS_SESSION_BUS_ADDRESS=" | cut -d= -f2-)
+            [ -n "$DBUS_ADDR" ]
+            printf "ci_secret_ok" | DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" secret-tool store --label="CI Test" service ci-test user root
+            VAL=$(DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" secret-tool lookup service ci-test user root)
+            [ "$VAL" = "ci_secret_ok" ]
+            DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" secret-tool clear service ci-test user root
+          '
+
           echo "Checking zero-symlink real directories..."
           for d in /root /usr /home /opt /var/lib/apt /var/lib/dpkg; do
             docker exec ci-test bash -c "[ -d '$d' ] && [ ! -L '$d' ] && [ \"\$(realpath '$d')\" = '$d' ]"
@@ -248,7 +260,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v2.6 CI smoke tests passed!"
+          echo "All v2.7 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

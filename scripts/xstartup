@@ -73,4 +73,20 @@ autocutsel -selection PRIMARY -fork || true
 
 xsetroot -solid "#181825" || true
 
-exec dbus-launch --exit-with-session bash -c '(sleep 1; pcmanfm --desktop --profile LXDE & sleep 2; tint2 &) & exec openbox-session'
+# Seed unlocked default keyring for libsecret / Electron / Tauri apps
+mkdir -p /root/.local/share/keyrings
+if [ ! -f /root/.local/share/keyrings/default ]; then
+  printf 'Default_keyring' > /root/.local/share/keyrings/default
+  cat > /root/.local/share/keyrings/Default_keyring.keyring <<'EOF'
+[keyring]
+display-name=Default keyring
+ctime=0
+mtime=0
+lock-on-idle=false
+lock-after=false
+EOF
+  chmod 700 /root/.local/share/keyrings
+  chmod 600 /root/.local/share/keyrings/default /root/.local/share/keyrings/Default_keyring.keyring
+fi
+
+exec dbus-launch --exit-with-session bash -c 'eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true; printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true; export GNOME_KEYRING_CONTROL; (sleep 1; pcmanfm --desktop --profile LXDE & sleep 2; tint2 &) & exec openbox-session'

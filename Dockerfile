@@ -70,6 +70,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     x11-xserver-utils \
     xclip \
     dbus-x11 \
+    gnome-keyring \
+    libsecret-1-0 \
+    libsecret-tools \
     openbox \
     tint2 \
     pcmanfm \
@@ -175,7 +178,7 @@ COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.des
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN echo "v2.6" > /system-init/.image_version \
+RUN echo "v2.7" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \
