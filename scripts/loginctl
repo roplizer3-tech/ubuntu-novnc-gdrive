@@ -1,13 +1,65 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cmd="${1:-}"
+cmd=""
+props=""
+value_only="false"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --value)
+      value_only="true"
+      shift
+      ;;
+    -p|--property)
+      [ $# -ge 2 ] || { shift; break; }
+      props="${props:+${props},}$2"
+      shift 2
+      ;;
+    --property=*)
+      props="${props:+${props},}${1#--property=}"
+      shift
+      ;;
+    -p*)
+      props="${props:+${props},}${1#-p}"
+      shift
+      ;;
+    --*)
+      shift
+      ;;
+    *)
+      if [ -z "$cmd" ]; then
+        cmd="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+
 case "$cmd" in
   enable-linger|disable-linger)
     exit 0
     ;;
   show-user)
-    printf 'UID=0\nGID=0\nName=root\nState=active\nLinger=yes\n'
+    declare -A user_props=(
+      [UID]="0"
+      [GID]="0"
+      [Name]="root"
+      [State]="active"
+      [Linger]="yes"
+    )
+    if [ -z "$props" ]; then
+      order=(UID GID Name State Linger)
+    else
+      IFS=',' read -r -a order <<< "$props"
+    fi
+    for k in "${order[@]}"; do
+      val="${user_props[$k]:-}"
+      if [ "$value_only" = "true" ]; then
+        printf '%s\n' "$val"
+      else
+        printf '%s=%s\n' "$k" "$val"
+      fi
+    done
     exit 0
     ;;
   list-users)

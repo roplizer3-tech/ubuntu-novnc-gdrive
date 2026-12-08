@@ -94,7 +94,7 @@ do_backup() {
     echo "[gdrive-persist] Streaming real-directory backup to '${REMOTE_ARCHIVE}'..."
     mkdir -p "$META_DIR" /var/lib/tailscale
     if [ ! -f "${META_DIR}/.image_version" ]; then
-      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v2.8" > "${META_DIR}/.image_version"
+      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v2.9" > "${META_DIR}/.image_version"
     fi
 
     "$RCLONE_BIN" mkdir --config "$RCLONE_CONF" "$REMOTE_BASE" >/dev/null 2>&1 || true

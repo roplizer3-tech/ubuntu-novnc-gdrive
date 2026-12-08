@@ -88,15 +88,15 @@ def handle_show(opts: dict, units: list[str], user_mode: bool, home: str) -> int
             print(sval if opts["value"] else f"{p}={sval}")
         return 0
 
+    base_props = opts["properties"]
     for u in units:
         uname = shim.normalize_unit_name(u)
-        if not props:
-            props = [
-                "Id", "Description", "LoadState", "ActiveState", "SubState",
-                "UnitFileState", "FragmentPath", "MainPID", "KillMode",
-                "TasksCurrent", "MemoryCurrent",
-            ]
-        for p in props:
+        unit_props = list(base_props) if base_props else [
+            "Id", "Description", "LoadState", "ActiveState", "SubState",
+            "UnitFileState", "FragmentPath", "MainPID", "KillMode",
+            "TasksCurrent", "MemoryCurrent",
+        ]
+        for p in unit_props:
             res = shim.get_unit_property(uname, "org.freedesktop.systemd1.Unit", p, user_mode=user_mode, home=home)
             if res is None or (res == ("s", "") and p not in ("Description", "FragmentPath")):
                 res2 = shim.get_unit_property(uname, "org.freedesktop.systemd1.Service", p, user_mode=user_mode, home=home)
@@ -268,7 +268,7 @@ def main() -> int:
     if opts["user"]:
         return run_user_mode(opts, pos)
 
-    if pos and pos[0] == "show" and (len(pos) == 1 or "Version" in opts["properties"]):
+    if pos and pos[0] == "show":
         return handle_show(opts, pos[1:], user_mode=False, home="/root")
 
     if pos and pos[0] == "daemon-reload":

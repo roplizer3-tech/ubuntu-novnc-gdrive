@@ -99,6 +99,11 @@ jobs:
             busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s org.freedesktop.systemd1 | grep -q "\"data\":\[\":1.1\"\]"
             busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixUser s :1.1 | grep -q "\"data\":\[0\]"
             loginctl enable-linger root
+            [ "$(systemctl show --property=LoadState --value openclaw-gateway.service)" = "not-found" ]
+            [ "$(systemctl show --property=LoadState --value xvnc.service)" = "loaded" ]
+            systemctl show --property=UnitPath --value | grep -q "/etc/systemd/system"
+            [ "$(loginctl show-user root -p Linger --value)" = "yes" ]
+            [ "$(loginctl show-user root --property=Linger)" = "Linger=yes" ]
 
             mkdir -p /root/.config/systemd/user
             printf "%s\n" \
@@ -261,7 +266,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v2.8 CI smoke tests passed!"
+          echo "All v2.9 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

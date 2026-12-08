@@ -222,7 +222,7 @@ def main() -> int:
         print("Usage: busctl [--user|--system] [--json=short] <get-property|call> ...", file=sys.stderr)
         return 1
 
-    user_mode = opts["user"] or not opts["system"]
+    user_mode = bool(opts["user"])
     home = shim.resolve_home(opts["machine"])
     cmd = pos[0]
     args = pos[1:]
