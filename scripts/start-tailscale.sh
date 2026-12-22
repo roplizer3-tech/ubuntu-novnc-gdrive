@@ -69,7 +69,7 @@ if [ "$BACKEND_STATE" != "Running" ]; then
     echo "[tailscale] Minting preauthorized auth key via Tailscale API..."
     KEY_JSON="$(curl -fsSL -u "${TAILSCALE_API_KEY}:" -X POST \
       -H "Content-Type: application/json" \
-      -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":false,"preauthorized":true}}},"expirySeconds":3600,"description":"ubuntu-novnc-gdrive"}' \
+      -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":false,"preauthorized":true}}},"expirySeconds":3600,"description":"ubuntu-novnc-telegram"}' \
       "https://api.tailscale.com/api/v2/tailnet/-/keys" 2>/dev/null || true)"
     AUTH_KEY="$(printf '%s' "$KEY_JSON" | jq -r '.key // empty' 2>/dev/null || true)"
     unset KEY_JSON

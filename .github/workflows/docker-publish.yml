@@ -1,4 +1,4 @@
-name: Build, Test, and Push Ubuntu noVNC GDrive
+name: Build, Test, and Push Ubuntu noVNC Telegram Persistence
 
 on:
   push:
@@ -26,24 +26,21 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v2.7 - Unlocked gnome-keyring, full busctl/systemctl --user, Versioned noVNC, Zero-Symlink Persistence)"
+      - name: "Run CI Smoke Tests (v3.0 - Telegram persistence, backup/restore round-trip, unlocked gnome-keyring, systemd/busctl suite)"
         run: |
           set -euo pipefail
-          mkdir -p /tmp/ci-gdrive
-          cat > /tmp/ci-rclone.conf <<'EOF'
-          [local]
-          type = local
-          EOF
-          RCLONE_B64=$(base64 -w0 /tmp/ci-rclone.conf)
+          mkdir -p /tmp/ci-telegram
 
           docker run -d --name ci-test \
             --memory=512m --cpus=1 \
-            -v /tmp/ci-gdrive:/mnt/gdrive \
+            -v /tmp/ci-telegram:/mnt/telegram \
             -e VNC_PASSWORD=citestpass \
             -e BACKUP_NAME=ci-test \
-            -e GDRIVE_REMOTE=local \
-            -e GDRIVE_FOLDER=/mnt/gdrive \
-            -e RCLONE_CONFIG_BASE64="$RCLONE_B64" \
+            -e TELEGRAM_TEST_DIR=/mnt/telegram \
+            -e TELEGRAM_API_ID=123456 \
+            -e TELEGRAM_API_HASH=ci_dummy_api_hash_secret \
+            -e TELEGRAM_SESSION=ci_dummy_session_secret \
+            -e TELEGRAM_CHAT=ci-test-chat \
             -e ISOLATE_RESOURCES=true \
             -p 6080:6080 \
             test-ubuntu-novnc:ci
@@ -53,7 +50,7 @@ jobs:
               if docker inspect "$c" >/dev/null 2>&1; then
                 echo "=== CONTAINER LOGS ($c) ==="; docker logs "$c" || true
                 echo "=== PS ($c) ==="; docker exec "$c" ps aux || true
-                echo "=== SYSTEMCTL STATUS ($c) ==="; docker exec "$c" systemctl status cproc-sync xvnc novnc port-gateway gateway-nginx gdrive-backup || true
+                echo "=== SYSTEMCTL STATUS ($c) ==="; docker exec "$c" systemctl status cproc-sync xvnc novnc port-gateway gateway-nginx telegram-backup || true
                 docker rm -f "$c" || true
               fi
             done
@@ -78,7 +75,7 @@ jobs:
           echo "$UIJS_HDR" | grep -qi "cache-control:.*no-store"
 
           echo "Checking simulated systemd suite..."
-          for svc in cproc-sync xvnc novnc port-gateway gateway-nginx tailscale gdrive-backup; do
+          for svc in cproc-sync xvnc novnc port-gateway gateway-nginx tailscale telegram-backup; do
             status=$(docker exec ci-test systemctl is-active "$svc")
             echo "$svc -> $status"
             [ "$status" = "active" ]
@@ -88,6 +85,13 @@ jobs:
           docker exec ci-test hostnamectl
           docker exec ci-test timedatectl
           docker exec ci-test sys-status >/dev/null
+          docker exec ci-test sys-status | grep -q "Telegram Backup"
+          docker exec ci-test python3 -c "import telethon, cryptg"
+          if docker exec ci-test sh -c "command -v rclone" >/dev/null 2>&1; then
+            echo "ERROR: legacy rclone binary should not be installed!"
+            exit 1
+          fi
+          [ "$(docker exec ci-test stat -c %a /run/secrets/telegram.env)" = "600" ]
 
           echo "Checking busctl, loginctl, and systemctl --user lifecycle..."
           docker exec ci-test bash -c '
@@ -203,7 +207,7 @@ jobs:
 
           echo "Checking secret isolation inside Openbox session..."
           OPENBOX_ENV=$(docker exec ci-test bash -c 'pid=$(pgrep -f openbox | head -n1); tr "\0" "\n" < /proc/$pid/environ')
-          if echo "$OPENBOX_ENV" | grep -qE '^(VNC_PASSWORD|RCLONE_CONFIG_BASE64|GDRIVE_TOKEN|TAILSCALE_API_KEY|TAILSCALE_AUTHKEY)='; then
+          if echo "$OPENBOX_ENV" | grep -qE '^(VNC_PASSWORD|TELEGRAM_API_ID|TELEGRAM_API_HASH|TELEGRAM_SESSION|TELEGRAM_CHAT|TELEGRAM_TEST_DIR|BACKUP_NAME|BACKUP_INTERVAL|TAILSCALE_API_KEY|TAILSCALE_AUTHKEY)='; then
             echo "ERROR: Secret leaked into Openbox environment!"
             exit 1
           fi
@@ -227,24 +231,23 @@ jobs:
 
           echo "Checking backup-now and archive contents..."
           docker exec ci-test bash -c 'echo "ci_persist_ok" > /root/ci_ok.txt && backup-now'
-          test -f /tmp/ci-gdrive/ci-test.tar.zst
-          tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./.image_version
-          tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./root/ci_ok.txt
-          if tar -I zstd -tf /tmp/ci-gdrive/ci-test.tar.zst ./etc/resolv.conf >/dev/null 2>&1; then
+          test -f /tmp/ci-telegram/ci-test.tar.zst
+          tar -I zstd -tf /tmp/ci-telegram/ci-test.tar.zst ./.image_version
+          tar -I zstd -tf /tmp/ci-telegram/ci-test.tar.zst ./root/ci_ok.txt
+          if tar -I zstd -tf /tmp/ci-telegram/ci-test.tar.zst ./etc/resolv.conf >/dev/null 2>&1; then
             echo "ERROR: ./etc/resolv.conf should not be in archive!"
             exit 1
           fi
+          docker exec ci-test backup-status | grep -q 'ci-test.tar.zst'
 
           echo "Running Restore Round-Trip Smoke Test (ci-test-restore)..."
           docker rm -f ci-test
           docker run -d --name ci-test-restore \
             --memory=512m --cpus=1 \
-            -v /tmp/ci-gdrive:/mnt/gdrive \
+            -v /tmp/ci-telegram:/mnt/telegram \
             -e VNC_PASSWORD=citestpass \
             -e BACKUP_NAME=ci-test \
-            -e GDRIVE_REMOTE=local \
-            -e GDRIVE_FOLDER=/mnt/gdrive \
-            -e RCLONE_CONFIG_BASE64="$RCLONE_B64" \
+            -e TELEGRAM_TEST_DIR=/mnt/telegram \
             -e ISOLATE_RESOURCES=true \
             -p 6080:6080 \
             test-ubuntu-novnc:ci
@@ -268,7 +271,7 @@ jobs:
             docker exec ci-test-restore bash -c "[ -d '$d' ] && [ ! -L '$d' ] && [ \"\$(realpath '$d')\" = '$d' ]"
           done
 
-          for svc in cproc-sync xvnc novnc port-gateway gateway-nginx tailscale gdrive-backup; do
+          for svc in cproc-sync xvnc novnc port-gateway gateway-nginx tailscale telegram-backup; do
             status=$(docker exec ci-test-restore systemctl is-active "$svc")
             echo "restored $svc -> $status"
             [ "$status" = "active" ]
@@ -283,7 +286,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v2.10 CI smoke tests passed!"
+          echo "All v3.0 Telegram persistence CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

@@ -8,20 +8,22 @@ chmod 755 /run/cproc
 chown root:www-data /run/gateway
 chmod 750 /run/gateway
 
-# 1. Decode & isolate secrets in /run/secrets (chmod 600)
-if [ -n "${RCLONE_CONFIG_BASE64:-}" ]; then
-  echo "[entrypoint] Decoding RCLONE_CONFIG_BASE64..."
-  printf '%s' "$RCLONE_CONFIG_BASE64" | base64 -d > /run/secrets/rclone.conf
-  chmod 600 /run/secrets/rclone.conf
-elif [ -n "${GDRIVE_TOKEN:-}" ]; then
-  echo "[entrypoint] Writing rclone.conf from GDRIVE_TOKEN..."
-  cat > /run/secrets/rclone.conf <<EOF
-[${GDRIVE_REMOTE:-gdrive}]
-type = drive
-scope = drive
-token = ${GDRIVE_TOKEN}
+# 1. Isolate secrets in /run/secrets (chmod 600)
+echo "[entrypoint] Preparing Telegram persistence configuration..."
+cat > /run/secrets/telegram.env <<EOF
+TELEGRAM_API_ID='${TELEGRAM_API_ID:-}'
+TELEGRAM_API_HASH='${TELEGRAM_API_HASH:-}'
+TELEGRAM_SESSION='${TELEGRAM_SESSION:-}'
+TELEGRAM_CHAT='${TELEGRAM_CHAT:-me}'
+TELEGRAM_TEST_DIR='${TELEGRAM_TEST_DIR:-}'
+BACKUP_NAME='${BACKUP_NAME:-default}'
+BACKUP_INTERVAL='${BACKUP_INTERVAL:-10800}'
 EOF
-  chmod 600 /run/secrets/rclone.conf
+chmod 600 /run/secrets/telegram.env
+if [ -z "${TELEGRAM_API_ID:-}" ] || [ -z "${TELEGRAM_API_HASH:-}" ] || [ -z "${TELEGRAM_SESSION:-}" ]; then
+  if [ -z "${TELEGRAM_TEST_DIR:-}" ]; then
+    echo "[entrypoint] WARNING: Telegram persistence is not configured (TELEGRAM_API_ID/TELEGRAM_API_HASH/TELEGRAM_SESSION missing)." >&2
+  fi
 fi
 
 VNC_PASS="${VNC_PASSWORD:-}"
@@ -47,14 +49,6 @@ with open("/run/gateway/htpasswd", "w", encoding="utf-8") as f:
 ' "$VNC_PASS"
 chown root:www-data /run/gateway/htpasswd
 chmod 640 /run/gateway/htpasswd
-
-cat > /run/secrets/backup.env <<EOF
-GDRIVE_REMOTE='${GDRIVE_REMOTE:-gdrive}'
-GDRIVE_FOLDER='${GDRIVE_FOLDER:-ubuntu-novnc-backups}'
-BACKUP_NAME='${BACKUP_NAME:-default}'
-BACKUP_INTERVAL='${BACKUP_INTERVAL:-10800}'
-EOF
-chmod 600 /run/secrets/backup.env
 
 cat > /run/secrets/runtime.env <<EOF
 VNC_RESOLUTION='${VNC_RESOLUTION:-1280x720}'
@@ -82,15 +76,17 @@ if [ -n "${TZ:-}" ] && [ -f "/usr/share/zoneinfo/${TZ}" ]; then
 fi
 
 # Unset secrets from main environment before restoring/launching services
-unset RCLONE_CONFIG_BASE64 GDRIVE_TOKEN VNC_PASSWORD VNC_PASS TAILSCALE_API_KEY TAILSCALE_AUTHKEY
+unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_TEST_DIR \
+  BACKUP_NAME BACKUP_INTERVAL \
+  VNC_PASSWORD VNC_PASS TAILSCALE_API_KEY TAILSCALE_AUTHKEY
 
-# 2. Restore /persist from Google Drive if available
-echo "[entrypoint] Checking Google Drive restore..."
-/system-init/scripts/gdrive-persist.sh restore || true
+# 2. Restore /persist from Telegram if a backup is available
+echo "[entrypoint] Checking Telegram restore..."
+/system-init/scripts/telegram-persist.sh restore || true
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v2.10')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v3.0')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
@@ -248,19 +244,18 @@ ln -sfn /system-init/bin/timedatectl /usr/bin/timedatectl
 ln -sfn /system-init/bin/sys-status /usr/local/bin/sys-status
 ln -sfn /system-init/bin/route /usr/local/bin/route
 ln -sfn /system-init/gateway/port_gateway.py /usr/local/bin/port-gateway
-ln -sfn /system-init/bin/rclone /usr/local/bin/rclone
 ln -sfn /system-init/bin/tailscale /usr/bin/tailscale
 ln -sfn /system-init/bin/tailscaled /usr/sbin/tailscaled
 
 cat > /usr/local/bin/backup-now <<'EOF'
 #!/usr/bin/env bash
-exec /system-init/scripts/gdrive-persist.sh backup
+exec /system-init/scripts/telegram-persist.sh backup
 EOF
 chmod +x /usr/local/bin/backup-now
 
 cat > /usr/local/bin/backup-status <<'EOF'
 #!/usr/bin/env bash
-exec /system-init/scripts/gdrive-persist.sh status
+exec /system-init/scripts/telegram-persist.sh status
 EOF
 chmod +x /usr/local/bin/backup-status
 
@@ -289,14 +284,14 @@ done
 echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
 sleep 1
-/system-init/bin/systemctl start xvnc.service novnc.service port-gateway.service gateway-nginx.service tailscale.service gdrive-backup.service
+/system-init/bin/systemctl start xvnc.service novnc.service port-gateway.service gateway-nginx.service tailscale.service telegram-backup.service
 
 # Start any additional user-enabled system units
 for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
   case "$unit_name" in
-    cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|tailscale.service|gdrive-backup.service) continue ;;
+    cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|tailscale.service|telegram-backup.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done
@@ -312,8 +307,8 @@ echo "[entrypoint] All services started."
 
 cleanup() {
   echo "[entrypoint] Caught shutdown signal; running final backup..."
-  /system-init/scripts/gdrive-persist.sh backup || true
-  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service novnc.service xvnc.service gdrive-backup.service cproc-sync.service || true
+  /system-init/scripts/telegram-persist.sh backup || true
+  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service novnc.service xvnc.service telegram-backup.service cproc-sync.service || true
   exit 0
 }
 trap cleanup TERM INT

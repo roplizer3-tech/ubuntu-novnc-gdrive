@@ -60,6 +60,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
     nginx-light \
     python3 \
+    python3-pip \
     python3-websockify \
     python3-numpy \
     tigervnc-standalone-server \
@@ -121,12 +122,10 @@ RUN mkdir -p /system-init/bin /system-init/lib /system-init/novnc /system-init/s
     /system-init/config/libfm /system-init/config/gtk /system-init/config/rofi /system-init/config/desktop \
     && cp /etc/nginx/mime.types /system-init/gateway/mime.types
 
-# Install latest rclone binary
-RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /tmp/rclone.zip \
-    && unzip -q /tmp/rclone.zip -d /tmp/rclone_extract \
-    && cp /tmp/rclone_extract/rclone-*-linux-amd64/rclone /system-init/bin/rclone \
-    && chmod +x /system-init/bin/rclone \
-    && rm -rf /tmp/rclone.zip /tmp/rclone_extract
+# Install Telethon (Telegram MTProto client) + cryptg for fast AES-IGE uploads
+RUN python3 -m pip install --no-cache-dir --break-system-packages \
+      telethon==1.46.0 cryptg==0.6.1 \
+    && python3 -c "import telethon, cryptg"
 
 # Install latest static Tailscale client & daemon (userspace-networking + Funnel)
 RUN TS_TARBALL="$(curl -fsSL 'https://pkgs.tailscale.com/stable/?mode=json' | jq -r '.Tarballs.amd64')" \
@@ -164,7 +163,9 @@ COPY scripts/systemctl-wrapper /system-init/bin/systemctl
 COPY scripts/busctl /system-init/bin/busctl
 COPY scripts/loginctl /system-init/bin/loginctl
 COPY isolation/cproc-sync.py /system-init/scripts/cproc-sync.py
-COPY scripts/gdrive-persist.sh /system-init/scripts/gdrive-persist.sh
+COPY scripts/telegram-persist.sh /system-init/scripts/telegram-persist.sh
+COPY scripts/telegram_persist.py /system-init/scripts/telegram_persist.py
+COPY tools/telegram-login.py /system-init/scripts/telegram-login.py
 COPY scripts/xstartup /system-init/scripts/xstartup
 COPY scripts/start-xvnc.sh /system-init/scripts/start-xvnc.sh
 COPY scripts/start-novnc.sh /system-init/scripts/start-novnc.sh
@@ -190,7 +191,7 @@ COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.des
 COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN echo "v2.10" > /system-init/.image_version \
+RUN echo "v3.0" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \

@@ -33,7 +33,7 @@
         <command>lxterminal -e bash -c "sys-status; echo; read -p 'Press Enter to close...'"</command>
       </action>
     </item>
-    <item label="Backup Now (Google Drive)">
+    <item label="Backup Now (Telegram)">
       <action name="Execute">
         <command>lxterminal -e bash -c "backup-now; echo; read -p 'Press Enter to close...'"</command>
       </action>

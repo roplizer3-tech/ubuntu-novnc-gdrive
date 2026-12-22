@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Backup Now
-Comment=Stream full distro backup to Google Drive
+Comment=Stream full distro backup to Telegram
 Exec=lxterminal -e bash -c "backup-now; echo; read -p 'Press Enter to close...'"
 Icon=document-save
 Terminal=false
