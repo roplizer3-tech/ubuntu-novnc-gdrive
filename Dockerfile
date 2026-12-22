@@ -146,8 +146,10 @@ RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.5.0
 
 # Install full docker-systemctl-replacement (systemctl + journalctl) and tmpfiles/sysusers shims
-RUN curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/systemctl3.py -o /system-init/bin/systemctl3-core.py \
-    && curl -fsSL https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/journalctl3.py -o /system-init/bin/journalctl \
+# Pin to the last known-good commit 7dcf94d (upstream master has a syntax error in 2026-12 commits)
+RUN DSCT=7dcf94d769a17edb2a5a0e4642e4c4276cb0476a \
+    && curl -fsSL "https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/${DSCT}/files/docker/systemctl3.py" -o /system-init/bin/systemctl3-core.py \
+    && curl -fsSL "https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/${DSCT}/files/docker/journalctl3.py" -o /system-init/bin/journalctl \
     && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-tmpfiles \
     && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-sysusers \
     && chmod +x /system-init/bin/systemctl3-core.py /system-init/bin/journalctl /system-init/bin/systemd-tmpfiles /system-init/bin/systemd-sysusers \
