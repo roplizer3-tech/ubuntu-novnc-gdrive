@@ -85,7 +85,8 @@ jobs:
           docker exec ci-test hostnamectl
           docker exec ci-test timedatectl
           docker exec ci-test sys-status >/dev/null
-          docker exec ci-test sys-status | grep -q "Telegram Backup"
+          SYS_STATUS_OUT=$(docker exec ci-test sys-status)
+          echo "$SYS_STATUS_OUT" | grep -q "Telegram Backup"
           docker exec ci-test python3 -c "import telethon, cryptg"
           if docker exec ci-test sh -c "command -v rclone" >/dev/null 2>&1; then
             echo "ERROR: legacy rclone binary should not be installed!"
@@ -238,7 +239,8 @@ jobs:
             echo "ERROR: ./etc/resolv.conf should not be in archive!"
             exit 1
           fi
-          docker exec ci-test backup-status | grep -q 'ci-test.tar.zst'
+          BACKUP_STATUS_OUT=$(docker exec ci-test backup-status)
+          echo "$BACKUP_STATUS_OUT" | grep -q 'ci-test.tar.zst'
 
           echo "Running Restore Round-Trip Smoke Test (ci-test-restore)..."
           docker rm -f ci-test
