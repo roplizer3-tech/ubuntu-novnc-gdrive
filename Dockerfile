@@ -179,10 +179,10 @@ RUN curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py \
     && rm -f /tmp/get-pip.py \
     && ln -sfn /usr/bin/python3.15 /usr/local/bin/python3 \
     && ln -sfn /usr/bin/python3.15 /usr/local/bin/python \
-    && /usr/local/bin/pip3 install --no-cache-dir telethon==1.46.0 \
+    && /usr/local/bin/pip3 install --no-cache-dir telethon==1.46.0 cryptg==0.6.1 \
     && python3 --version \
     && pip3 --version \
-    && python3 -c "import telethon; print('python3 telethon', telethon.__version__)" \
+    && python3 -c "import telethon, cryptg; print('python3 telethon', telethon.__version__)" \
     && /usr/bin/python3 --version
 
 # Install latest static Tailscale client & daemon (userspace-networking + Funnel)
