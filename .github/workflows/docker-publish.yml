@@ -199,17 +199,19 @@ jobs:
           docker exec ci-test bash -c '
             set -e
             mkdir -p /root/.config/systemd/user
-            cat > /root/.config/systemd/user/ci-watch.service <<EOF
-[Unit]
-Description=CI Watchdog Demo
-[Service]
-Type=simple
-Restart=always
-RestartSec=1
-ExecStart=/bin/sleep 300
-[Install]
-WantedBy=default.target
-EOF
+            printf "%s\n" \
+              "[Unit]" \
+              "Description=CI Watchdog Demo" \
+              "" \
+              "[Service]" \
+              "Type=simple" \
+              "Restart=always" \
+              "RestartSec=1" \
+              "ExecStart=/bin/sleep 300" \
+              "" \
+              "[Install]" \
+              "WantedBy=default.target" \
+              > /root/.config/systemd/user/ci-watch.service
             systemctl --user daemon-reload
             systemctl --user enable --now ci-watch.service
             PID1=$(systemctl --user show ci-watch.service --property=MainPID --value)
