@@ -1,31 +1,39 @@
+# Novnc-Dark tint2 panel
 rounded = 0
 border_width = 0
-background_color = #181825 96
+background_color = #181825 94
 border_color = #313244 100
 
-rounded = 4
+rounded = 6
 border_width = 0
 background_color = #313244 100
 
-rounded = 4
+rounded = 6
 border_width = 0
 background_color = #45475a 100
+
+rounded = 6
+border_width = 0
+background_color = #89b4fa 100
 
 panel_items = LTSC
 panel_size = 100% 36
 panel_margin = 0 0
-panel_padding = 6 0 6
+panel_padding = 10 0 10
 panel_background_id = 1
 wm_menu = 1
 panel_dock = 0
-panel_position = bottom center horizontal
+panel_position = top center horizontal
 panel_layer = top
 panel_monitor = all
+panel_shrink = 0
+autohide = 0
+strut_policy = follow_size
 
-launcher_padding = 4 2 8
+launcher_padding = 4 0 10
 launcher_background_id = 0
 launcher_icon_size = 22
-launcher_icon_theme = gnome
+launcher_icon_theme = breeze-dark
 launcher_item_app = /usr/share/applications/rofi-apps.desktop
 launcher_item_app = /usr/share/applications/lxterminal.desktop
 launcher_item_app = /usr/share/applications/pcmanfm.desktop
@@ -38,18 +46,27 @@ taskbar_active_background_id = 0
 
 task_icon = 1
 task_text = 1
-task_maximum_size = 190 32
-task_padding = 6 2 6
-task_font = DejaVu Sans 9
+task_maximum_size = 190 28
+task_padding = 8 2 8
+task_font = Inter 9
 task_font_color = #cdd6f4 100
-task_active_font_color = #ffffff 100
-task_background_id = 2
-task_active_background_id = 3
+task_active_font_color = #11111b 100
+task_background_id = 0
+task_active_background_id = 4
+task_urgent_background_id = 3
+task_iconified_background_id = 2
+
+systray_padding = 4 2 4
+systray_background_id = 0
+systray_sort = ascending
+systray_icon_size = 18
+systray_icon_asb = 100 0 0
+systray_monitor = primary
 
 time1_format = %H:%M
-time2_format = %Y-%m-%d
-time1_font = DejaVu Sans Bold 9
-time2_font = DejaVu Sans 7
+time2_format = %a %d %b
+time1_font = Inter Bold 9
+time2_font = Inter 7
 clock_font_color = #cdd6f4 100
 clock_padding = 8 2
 clock_background_id = 0

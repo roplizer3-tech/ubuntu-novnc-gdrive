@@ -1,0 +1,79 @@
+# Novnc-Dark Openbox theme (Catppuccin Mocha inspired)
+# Button glyphs are shared with the system Breeze-ob theme (copied at image build).
+
+border.width                              : 1
+padding.width                             : 6
+padding.height                            : 6
+window.handle.width                       : 0
+window.client.padding.width               : 0
+window.client.padding.height              : 0
+window.label.text.justify                 : center
+
+window.*.client.color                     : #11111b
+window.active.border.color                : #313244
+window.inactive.border.color              : #181825
+window.*.title.bg                         : flat
+window.active.title.bg.color              : #1e1e2e
+window.inactive.title.bg.color            : #181825
+window.active.title.separator.color       : #313244
+window.inactive.title.separator.color     : #313244
+
+window.active.label.bg                    : parentrelative
+window.inactive.label.bg                  : parentrelative
+window.active.label.text.color            : #cdd6f4
+window.inactive.label.text.color          : #7f849c
+
+window.active.button.*.bg                 : parentrelative
+window.active.button.*.image.color        : #a6adc8
+window.active.button.*.hover.image.color  : #ffffff
+window.active.button.*.pressed.image.color: #cdd6f4
+window.inactive.button.*.bg               : parentrelative
+window.inactive.button.*.image.color      : #6c7086
+window.inactive.button.*.hover.image.color: #a6adc8
+window.inactive.button.*.pressed.image.color: #cdd6f4
+window.active.button.hover.bg             : flat
+window.active.button.hover.bg.color       : #45475a
+window.active.button.pressed.bg           : flat
+window.active.button.pressed.bg.color     : #313244
+window.inactive.button.hover.bg           : flat
+window.inactive.button.hover.bg.color     : #313244
+window.active.handle.bg                   : flat
+window.active.handle.bg.color             : #1e1e2e
+window.inactive.handle.bg                 : flat
+window.inactive.handle.bg.color           : #181825
+window.active.grip.bg                     : flat
+window.active.grip.bg.color               : #45475a
+window.inactive.grip.bg                   : flat
+window.inactive.grip.bg.color             : #313244
+
+menu.border.width                         : 1
+menu.separator.width                      : 1
+menu.separator.padding.width              : 3
+menu.separator.padding.height             : 3
+menu.overlap.x                            : 0
+menu.overlap.y                            : 0
+menu.border.color                         : #45475a
+menu.separator.color                      : #45475a
+menu.items.text.color                     : #cdd6f4
+menu.items.disabled.text.color            : #6c7086
+menu.items.active.text.color              : #11111b
+menu.items.active.disabled.text.color     : #11111b
+menu.items.bg                             : flat
+menu.items.bg.color                       : #1e1e2e
+menu.items.active.bg                      : flat
+menu.items.active.bg.color                : #89b4fa
+menu.title.text.color                     : #89b4fa
+menu.title.bg                             : flat
+menu.title.bg.color                       : #181825
+
+osd.border.width                          : 1
+osd.border.color                          : #45475a
+osd.bg                                    : flat
+osd.bg.color                              : #1e1e2e
+osd.hilight.bg                            : flat
+osd.hilight.bg.color                      : #89b4fa
+osd.unhilight.bg                          : flat
+osd.unhilight.bg.color                    : #313244
+osd.label.bg                              : flat
+osd.label.bg.color                        : #89b4fa
+osd.label.text.color                      : #11111b

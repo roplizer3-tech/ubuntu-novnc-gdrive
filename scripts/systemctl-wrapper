@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Wrapper around docker-systemctl-replacement adding full systemd --user & modern flag support."""
+"""Fast systemd simulator wrapper (system + user scopes).
+
+Handles the common systemctl surface directly through systemd_shim for speed,
+and falls back to docker-systemctl-replacement for rare/exotic subcommands.
+"""
 
 from __future__ import annotations
 
@@ -40,7 +44,10 @@ def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
             opts["machine"] = argv[i]
         elif a.startswith("--machine="):
             opts["machine"] = a.split("=", 1)[1]
-        elif a in ("--no-ask-password", "--no-pager", "--no-page", "--full", "-l", "--all", "-a", "--force", "-f", "--runtime"):
+        elif a in (
+            "--no-ask-password", "--no-pager", "--no-page", "--full", "-l", "--all", "-a",
+            "--force", "-f", "--runtime", "--no-block", "--no-legend", "--plain",
+        ):
             if a in ("--full", "-l", "--all", "-a", "--force", "-f"):
                 opts["raw_clean"].append(a)
         elif a in ("--quiet", "-q"):
@@ -108,8 +115,7 @@ def handle_show(opts: dict, units: list[str], user_mode: bool, home: str) -> int
     return 0
 
 
-def run_user_mode(opts: dict, pos: list[str]) -> int:
-    home = shim.resolve_home(opts["machine"])
+def run_unit_mode(opts: dict, pos: list[str], user_mode: bool, home: str) -> int:
     shim.ensure_dirs(home)
     if not pos:
         pos = ["status"]
@@ -117,33 +123,44 @@ def run_user_mode(opts: dict, pos: list[str]) -> int:
     cmd = pos[0]
     args = pos[1:]
 
-    if cmd == "daemon-reload":
-        return 0
-    if cmd == "reset-failed":
+    if cmd in ("daemon-reload", "reset-failed", "daemon-reexec"):
         return 0
     if cmd == "show-environment":
         for k, v in sorted(os.environ.items()):
             print(f"{k}={v}")
         return 0
-    if cmd in ("set-environment", "unset-environment", "import-environment"):
+    if cmd in ("set-environment", "unset-environment", "import-environment", "set-default", "preset"):
+        return 0
+    if cmd == "get-default":
+        print("multi-user.target" if not user_mode else "default.target")
+        return 0
+    if cmd == "is-system-running":
+        print("running")
         return 0
     if cmd == "show":
-        return handle_show(opts, args, user_mode=True, home=home)
+        return handle_show(opts, args, user_mode=user_mode, home=home)
 
     if cmd == "status":
         if not args:
-            print(f"● container-user\n    State: running\n     Jobs: 0 queued\n   Failed: 0 units")
+            if user_mode:
+                print("● container-user\n    State: running\n     Jobs: 0 queued\n   Failed: 0 units")
+            else:
+                print("● container\n    State: running\n     Jobs: 0 queued\n   Failed: 0 units")
             return 0
         rc = 0
         for u in args:
             uname = shim.normalize_unit_name(u)
-            cfg = shim.load_unit_config(uname, user_mode=True, home=home)
-            active, pid, _ = shim.is_unit_active(uname, user_mode=True)
+            cfg = shim.load_unit_config(uname, user_mode=user_mode, home=home)
+            active, pid, _ = shim.is_unit_active(uname, user_mode=user_mode)
             if not cfg and not active:
                 print(f"Unit {uname} could not be found.", file=sys.stderr)
                 rc = 4
                 continue
-            loaded_str = f"loaded ({cfg['fragment_path']}; {'enabled' if shim.is_unit_enabled(uname, True, home) else 'disabled'})" if cfg else "not-found"
+            enabled = shim.is_unit_enabled(uname, user_mode, home)
+            loaded_str = (
+                f"loaded ({cfg['fragment_path']}; {'enabled' if enabled else 'disabled'})"
+                if cfg else "not-found"
+            )
             act_str = "active (running)" if active else "inactive (dead)"
             print(f"● {uname} - {cfg['description'] if cfg else uname}")
             print(f"     Loaded: {loaded_str}")
@@ -160,12 +177,24 @@ def run_user_mode(opts: dict, pos: list[str]) -> int:
         all_active = True
         for u in args:
             uname = shim.normalize_unit_name(u)
-            active, _, _ = shim.is_unit_active(uname, user_mode=True)
+            active, _, _ = shim.is_unit_active(uname, user_mode=user_mode)
             if not opts["quiet"]:
                 print("active" if active else "inactive")
             if not active:
                 all_active = False
         return 0 if all_active else 3
+
+    if cmd == "is-failed":
+        inactive_any = False
+        for u in args:
+            uname = shim.normalize_unit_name(u)
+            active, _, _ = shim.is_unit_active(uname, user_mode=user_mode)
+            if opts["quiet"]:
+                continue
+            print("inactive" if not active else "active")
+            if not active:
+                inactive_any = True
+        return 1 if inactive_any or not args else 0
 
     if cmd == "is-enabled":
         if not args:
@@ -173,8 +202,8 @@ def run_user_mode(opts: dict, pos: list[str]) -> int:
         all_enabled = True
         for u in args:
             uname = shim.normalize_unit_name(u)
-            cfg = shim.load_unit_config(uname, user_mode=True, home=home)
-            en = shim.is_unit_enabled(uname, user_mode=True, home=home)
+            cfg = shim.load_unit_config(uname, user_mode=user_mode, home=home)
+            en = shim.is_unit_enabled(uname, user_mode=user_mode, home=home)
             if not opts["quiet"]:
                 print("enabled" if en else ("disabled" if cfg else "not-found"))
             if not en:
@@ -182,54 +211,59 @@ def run_user_mode(opts: dict, pos: list[str]) -> int:
         return 0 if all_enabled else 1
 
     if cmd == "enable":
+        started_rc = 0
         for u in args:
-            ok, msg = shim.enable_unit(u, user_mode=True, home=home)
+            ok, msg = shim.enable_unit(u, user_mode=user_mode, home=home)
             if not ok:
                 print(msg, file=sys.stderr)
                 return 1
             if opts["now"]:
-                ok2, msg2 = shim.start_unit(u, user_mode=True, home=home)
+                ok2, msg2 = shim.start_unit(u, user_mode=user_mode, home=home)
                 if not ok2:
                     print(msg2, file=sys.stderr)
-                    return 1
-        return 0
+                    started_rc = 1
+        return started_rc
 
     if cmd == "disable":
         for u in args:
             if opts["now"]:
-                shim.stop_unit(u, user_mode=True)
-            shim.disable_unit(u, user_mode=True, home=home)
+                shim.stop_unit(u, user_mode=user_mode)
+            shim.disable_unit(u, user_mode=user_mode, home=home)
         return 0
 
     if cmd == "start":
+        rc = 0
         for u in args:
-            ok, msg = shim.start_unit(u, user_mode=True, home=home)
+            ok, msg = shim.start_unit(u, user_mode=user_mode, home=home)
             if not ok:
                 print(msg, file=sys.stderr)
-                return 1
-        return 0
+                rc = 1
+        return rc
 
     if cmd == "stop":
         for u in args:
-            shim.stop_unit(u, user_mode=True)
+            shim.stop_unit(u, user_mode=user_mode)
         return 0
 
     if cmd in ("restart", "reload-or-restart", "try-restart", "reload"):
+        rc = 0
         for u in args:
             if cmd == "try-restart":
-                active, _, _ = shim.is_unit_active(u, user_mode=True)
+                active, _, _ = shim.is_unit_active(u, user_mode=user_mode)
                 if not active:
                     continue
-            ok, msg = shim.restart_unit(u, user_mode=True, home=home)
+            if cmd == "reload":
+                continue
+            ok, msg = shim.restart_unit(u, user_mode=user_mode, home=home)
             if not ok:
                 print(msg, file=sys.stderr)
-                return 1
-        return 0
+                rc = 1
+        return rc
 
     if cmd == "cat":
         for u in args:
             uname = shim.normalize_unit_name(u)
-            cfg = shim.load_unit_config(uname, user_mode=True, home=home)
+            cfg = shim.load_unit_config(uname, user_mode=user_mode, home=home)
             if not cfg:
                 print(f"No files found for {uname}.", file=sys.stderr)
                 return 1
@@ -240,9 +274,9 @@ def run_user_mode(opts: dict, pos: list[str]) -> int:
         return 0
 
     if cmd == "list-units":
-        for uname in shim.list_all_units(user_mode=True, home=home):
-            active, _, _ = shim.is_unit_active(uname, user_mode=True)
-            cfg = shim.load_unit_config(uname, user_mode=True, home=home)
+        for uname in shim.list_all_units(user_mode=user_mode, home=home):
+            active, _, _ = shim.is_unit_active(uname, user_mode=user_mode)
+            cfg = shim.load_unit_config(uname, user_mode=user_mode, home=home)
             desc = cfg["description"] if cfg else uname
             act = "active" if active else "inactive"
             sub = "running" if active else "dead"
@@ -250,12 +284,20 @@ def run_user_mode(opts: dict, pos: list[str]) -> int:
         return 0
 
     if cmd == "list-unit-files":
-        for uname in shim.list_all_units(user_mode=True, home=home):
-            en = "enabled" if shim.is_unit_enabled(uname, user_mode=True, home=home) else "disabled"
+        for uname in shim.list_all_units(user_mode=user_mode, home=home):
+            en = "enabled" if shim.is_unit_enabled(uname, user_mode=user_mode, home=home) else "disabled"
             print(f"{uname:48s} {en:10s} enabled")
         return 0
 
-    return 0
+    if cmd == "list-jobs":
+        return 0
+
+    if user_mode:
+        return 0
+
+    if os.path.exists(CORE_SYSTEMCTL):
+        os.execv(sys.executable, [sys.executable, CORE_SYSTEMCTL] + opts["raw_clean"])
+    return 1
 
 
 def main() -> int:
@@ -266,18 +308,15 @@ def main() -> int:
         return 0
 
     if opts["user"]:
-        return run_user_mode(opts, pos)
+        home = shim.resolve_home(opts["machine"])
+        if pos and pos[0] == "show":
+            return handle_show(opts, pos[1:], user_mode=True, home=home)
+        return run_unit_mode(opts, pos, user_mode=True, home=home)
 
+    home = "/root"
     if pos and pos[0] == "show":
-        return handle_show(opts, pos[1:], user_mode=False, home="/root")
-
-    if pos and pos[0] == "daemon-reload":
-        return 0
-
-    if os.path.exists(CORE_SYSTEMCTL):
-        os.execv(sys.executable, [sys.executable, CORE_SYSTEMCTL] + opts["raw_clean"])
-
-    return 1
+        return handle_show(opts, pos[1:], user_mode=False, home=home)
+    return run_unit_mode(opts, pos, user_mode=False, home=home)
 
 
 if __name__ == "__main__":

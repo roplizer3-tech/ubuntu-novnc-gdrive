@@ -1,11 +1,14 @@
 configuration {
     modi: "drun,run";
     show-icons: true;
-    icon-theme: "gnome";
-    font: "DejaVu Sans 10";
+    icon-theme: "breeze-dark";
+    font: "Inter 10";
     display-drun: "Apps";
     display-run: "Run";
     drun-display-format: "{name}";
+    matching: "fuzzy";
+    sort: true;
+    sort-matching: true;
 }
 
 * {
@@ -18,29 +21,46 @@ configuration {
 }
 
 window {
-    width: 480px;
+    width: 520px;
     border: 2px;
     border-color: @accent;
-    border-radius: 8px;
-    padding: 10px;
+    border-radius: 12px;
+    padding: 12px;
+    location: center;
+    transparency: "real";
 }
 
 inputbar {
+    children: [prompt, entry];
     background-color: @bg-alt;
-    border-radius: 6px;
-    padding: 8px 12px;
-    margin: 0 0 8px 0;
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin: 0 0 10px 0;
+    text-color: @fg;
+}
+
+prompt {
+    padding: 0 8px 0 0;
+    text-color: @accent;
+}
+
+entry {
+    placeholder: "Search applications...";
+    text-color: @fg;
 }
 
 listview {
-    lines: 8;
+    lines: 9;
     columns: 1;
     fixed-height: false;
+    scrollbar: false;
+    spacing: 2px;
 }
 
 element {
-    padding: 6px 8px;
-    border-radius: 4px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    text-color: @fg;
 }
 
 element selected {
@@ -49,6 +69,10 @@ element selected {
 }
 
 element-icon {
-    size: 22px;
-    margin: 0 8px 0 0;
+    size: 24px;
+    margin: 0 10px 0 0;
+}
+
+element-text {
+    vertical-align: 0.5;
 }

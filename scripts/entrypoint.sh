@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+BOOT_START="$SECONDS"
 echo "[entrypoint] Booting container..."
-mkdir -p /run/secrets /run/cproc /run/gateway /run/persist-meta /persist
+mkdir -p /run/secrets /run/cproc /run/gateway /run/persist-meta /persist /run/systemd-user-pids /var/log/systemd-user
 chmod 700 /run/secrets
 chmod 755 /run/cproc
 chown root:www-data /run/gateway
@@ -18,6 +19,7 @@ TELEGRAM_CHAT='${TELEGRAM_CHAT:-me}'
 TELEGRAM_TEST_DIR='${TELEGRAM_TEST_DIR:-}'
 BACKUP_NAME='${BACKUP_NAME:-default}'
 BACKUP_INTERVAL='${BACKUP_INTERVAL:-10800}'
+BACKUP_KEEP='${BACKUP_KEEP:-1}'
 EOF
 chmod 600 /run/secrets/telegram.env
 if [ -z "${TELEGRAM_API_ID:-}" ] || [ -z "${TELEGRAM_API_HASH:-}" ] || [ -z "${TELEGRAM_SESSION:-}" ]; then
@@ -77,7 +79,7 @@ fi
 
 # Unset secrets from main environment before restoring/launching services
 unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_TEST_DIR \
-  BACKUP_NAME BACKUP_INTERVAL \
+  BACKUP_NAME BACKUP_INTERVAL BACKUP_KEEP \
   VNC_PASSWORD VNC_PASS TAILSCALE_API_KEY TAILSCALE_AUTHKEY
 
 # 2. Restore /persist from Telegram if a backup is available
@@ -86,7 +88,7 @@ echo "[entrypoint] Checking Telegram restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v3.0')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.0')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
@@ -246,6 +248,10 @@ ln -sfn /system-init/bin/route /usr/local/bin/route
 ln -sfn /system-init/gateway/port_gateway.py /usr/local/bin/port-gateway
 ln -sfn /system-init/bin/tailscale /usr/bin/tailscale
 ln -sfn /system-init/bin/tailscaled /usr/sbin/tailscaled
+if [ -x /usr/bin/python3.15 ]; then
+  ln -sfn /usr/bin/python3.15 /usr/local/bin/python3
+  ln -sfn /usr/bin/python3.15 /usr/local/bin/python
+fi
 
 cat > /usr/local/bin/backup-now <<'EOF'
 #!/usr/bin/env bash
@@ -274,9 +280,8 @@ fi
 mkdir -p /etc/systemd/system/multi-user.target.wants
 for unit in /system-init/units/*.service; do
   base="$(basename "$unit")"
-  if [ ! -f "/etc/systemd/system/${base}" ]; then
-    cp -a "$unit" "/etc/systemd/system/${base}"
-  fi
+  # Core units are managed by the image; always refresh them on boot.
+  cp -af "$unit" "/etc/systemd/system/${base}"
   /system-init/bin/systemctl enable "$base" >/dev/null 2>&1 || true
 done
 
@@ -303,34 +308,23 @@ for uwant in /root/.config/systemd/user/*.wants/*.service; do
   /system-init/bin/systemctl --user start "$uunit" || true
 done
 
-echo "[entrypoint] All services started."
+echo "[entrypoint] All services started in $((SECONDS - BOOT_START))s."
+
+WATCHDOG_PID=""
 
 cleanup() {
   echo "[entrypoint] Caught shutdown signal; running final backup..."
+  if [ -n "${WATCHDOG_PID:-}" ]; then
+    kill "$WATCHDOG_PID" 2>/dev/null || true
+  fi
   /system-init/scripts/telegram-persist.sh backup || true
   /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service novnc.service xvnc.service telegram-backup.service cproc-sync.service || true
   exit 0
 }
 trap cleanup TERM INT
 
-# 8. Watchdog loop (monitors core + user-enabled services)
-while true; do
-  sleep 15 &
-  wait $! || true
-  for want in /etc/systemd/system/multi-user.target.wants/*.service; do
-    [ -e "$want" ] || continue
-    svc="$(basename "$want")"
-    if ! /system-init/bin/systemctl is-active "$svc" >/dev/null 2>&1; then
-      echo "[entrypoint] Service $svc stopped; restarting..."
-      /system-init/bin/systemctl start "$svc" || true
-    fi
-  done
-  for uwant in /root/.config/systemd/user/*.wants/*.service; do
-    [ -e "$uwant" ] || continue
-    usvc="$(basename "$uwant")"
-    if ! /system-init/bin/systemctl --user is-active --quiet "$usvc" >/dev/null 2>&1; then
-      echo "[entrypoint] User service $usvc stopped; restarting..."
-      /system-init/bin/systemctl --user start "$usvc" || true
-    fi
-  done
-done
+# 8. Lightweight service supervisor (restarts crashed units with backoff)
+echo "[entrypoint] Starting service watchdog..."
+python3 /system-init/scripts/service-watchdog.py &
+WATCHDOG_PID=$!
+wait "$WATCHDOG_PID" || true

@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_TEST_DIR VNC_PASSWORD || true
+unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_TEST_DIR \
+  VNC_PASSWORD BACKUP_NAME BACKUP_INTERVAL BACKUP_KEEP TAILSCALE_API_KEY TAILSCALE_AUTHKEY || true
 
 export DISPLAY=:1
 export HOME=/root
 export USER=root
 export XDG_RUNTIME_DIR=/tmp/runtime-root
 export GTK_THEME=Adwaita:dark
+export XDG_CURRENT_DESKTOP=Openbox
+export XDG_SESSION_DESKTOP=openbox
+export DESKTOP_SESSION=openbox
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
@@ -15,53 +19,37 @@ if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
   export LD_PRELOAD=/system-init/lib/libcgroup_proc.so
 fi
 
-# Seed user configs if missing or outdated so fixes apply cleanly on upgrade
-if [ ! -f /root/.config/openbox/menu.xml ]; then
-  mkdir -p /root/.config/openbox
-  cp -a /system-init/config/openbox/menu.xml /root/.config/openbox/menu.xml
-fi
-if [ ! -f /root/.config/openbox/rc.xml ] || ! grep -q 'context name="Close"' /root/.config/openbox/rc.xml 2>/dev/null; then
-  mkdir -p /root/.config/openbox
-  cp -a /system-init/config/openbox/rc.xml /root/.config/openbox/rc.xml
-fi
-if [ ! -f /root/.config/tint2/tint2rc ] || grep -q 'launcher_icon_theme = Adwaita' /root/.config/tint2/tint2rc 2>/dev/null; then
-  mkdir -p /root/.config/tint2
-  cp -a /system-init/config/tint2/tint2rc /root/.config/tint2/tint2rc
-fi
-if [ ! -f /root/.config/pcmanfm/LXDE/desktop-items-0.conf ]; then
-  mkdir -p /root/.config/pcmanfm/LXDE
-  cp -a /system-init/config/pcmanfm/desktop-items-0.conf /root/.config/pcmanfm/LXDE/desktop-items-0.conf
-fi
-if [ ! -f /root/.config/libfm/libfm.conf ] || ! grep -q 'quick_exec=1' /root/.config/libfm/libfm.conf 2>/dev/null; then
-  mkdir -p /root/.config/libfm
-  cp -a /system-init/config/libfm/libfm.conf /root/.config/libfm/libfm.conf
-fi
-if [ ! -f /root/.config/gtk-3.0/settings.ini ] || grep -q 'gtk-icon-theme-name=Adwaita' /root/.config/gtk-3.0/settings.ini 2>/dev/null; then
-  mkdir -p /root/.config/gtk-3.0
-  cp -a /system-init/config/gtk/settings.ini /root/.config/gtk-3.0/settings.ini
-fi
-if [ ! -f /root/.gtkrc-2.0 ] || grep -q 'gtk-icon-theme-name="Adwaita"' /root/.gtkrc-2.0 2>/dev/null; then
-  cp -a /system-init/config/gtk/gtkrc-2.0 /root/.gtkrc-2.0
-fi
-if [ ! -f /root/.config/rofi/config.rasi ]; then
-  mkdir -p /root/.config/rofi
-  cp -a /system-init/config/rofi/config.rasi /root/.config/rofi/config.rasi
+# ---------------------------------------------------------------------------
+# Managed desktop configuration (versioned migration on image upgrades)
+# ---------------------------------------------------------------------------
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.0')"
+UI_STAMP="/root/.config/.novnc-ui-version"
+
+seed_config() {
+  mkdir -p "$(dirname "$2")"
+  cp -af "$1" "$2"
+}
+
+if [ ! -f "$UI_STAMP" ] || [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$IMAGE_VER" ]; then
+  seed_config /system-init/config/openbox/menu.xml      /root/.config/openbox/menu.xml
+  seed_config /system-init/config/openbox/rc.xml        /root/.config/openbox/rc.xml
+  seed_config /system-init/config/tint2/tint2rc         /root/.config/tint2/tint2rc
+  seed_config /system-init/config/pcmanfm/desktop-items-0.conf /root/.config/pcmanfm/LXDE/desktop-items-0.conf
+  seed_config /system-init/config/libfm/libfm.conf      /root/.config/libfm/libfm.conf
+  seed_config /system-init/config/gtk/settings.ini      /root/.config/gtk-3.0/settings.ini
+  seed_config /system-init/config/gtk/settings.ini      /root/.config/gtk-4.0/settings.ini
+  seed_config /system-init/config/gtk/gtkrc-2.0         /root/.gtkrc-2.0
+  seed_config /system-init/config/rofi/config.rasi      /root/.config/rofi/config.rasi
+  seed_config /system-init/config/lxterminal/lxterminal.conf /root/.config/lxterminal/lxterminal.conf
+  printf '%s\n' "$IMAGE_VER" > "$UI_STAMP"
+  chmod 644 "$UI_STAMP"
 fi
 
-# Refresh GTK icon cache if available
-command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f /usr/share/icons/gnome 2>/dev/null || true
-
-# Seed any missing Desktop icons and refresh apps.desktop if it used symbolic icon
+# Always refresh desktop launchers from the image
 mkdir -p /root/Desktop
 for f in /system-init/config/desktop/*.desktop; do
-  base="$(basename "$f")"
-  if [ ! -f "/root/Desktop/${base}" ]; then
-    cp -a "$f" /root/Desktop/
-  fi
+  cp -af "$f" /root/Desktop/
 done
-if grep -q 'view-app-grid-symbolic' /root/Desktop/apps.desktop 2>/dev/null; then
-  cp -a /system-init/config/desktop/apps.desktop /root/Desktop/apps.desktop
-fi
 chmod +x /root/Desktop/*.desktop
 
 # Keyboard layout: English (US) + Arabic (Alt+Shift toggle)
@@ -71,7 +59,8 @@ setxkbmap -layout "us,ara" -option "grp:alt_shift_toggle" || true
 autocutsel -fork || true
 autocutsel -selection PRIMARY -fork || true
 
-xsetroot -solid "#181825" || true
+# Fallback root background until pcmanfm paints the wallpaper
+xsetroot -solid "#11111b" || true
 
 # Seed unlocked default keyring for libsecret / Electron / Tauri apps
 mkdir -p /root/.local/share/keyrings
@@ -89,4 +78,47 @@ EOF
   chmod 600 /root/.local/share/keyrings/default /root/.local/share/keyrings/Default_keyring.keyring
 fi
 
-exec dbus-launch --exit-with-session bash -c 'eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true; printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true; export GNOME_KEYRING_CONTROL; (sleep 1; pcmanfm --desktop --profile LXDE & sleep 2; tint2 &) & exec openbox-session'
+# Launch the session: unlocked keyring -> Openbox -> desktop shell (auto-respawning)
+exec dbus-launch --exit-with-session bash -c '
+  eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true
+  printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true
+  export GNOME_KEYRING_CONTROL
+
+  openbox --sm-disable &
+  OB_PID=$!
+
+  # Wait until Openbox owns the display before starting desktop helpers
+  if command -v xprop >/dev/null 2>&1; then
+    for _ in $(seq 1 50); do
+      kill -0 "$OB_PID" 2>/dev/null || break
+      if xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.1
+    done
+  else
+    sleep 0.3
+  fi
+
+  (
+    while kill -0 "$OB_PID" 2>/dev/null; do
+      pcmanfm --desktop --profile LXDE >/dev/null 2>&1 &
+      child=$!
+      wait "$child" 2>/dev/null || true
+      kill -0 "$OB_PID" 2>/dev/null || break
+      sleep 1
+    done
+  ) &
+
+  (
+    while kill -0 "$OB_PID" 2>/dev/null; do
+      tint2 >/dev/null 2>&1 &
+      child=$!
+      wait "$child" 2>/dev/null || true
+      kill -0 "$OB_PID" 2>/dev/null || break
+      sleep 1
+    done
+  ) &
+
+  wait "$OB_PID"
+'

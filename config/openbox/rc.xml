@@ -19,32 +19,38 @@
     <primaryMonitor>1</primaryMonitor>
   </placement>
   <theme>
-    <name>Onyx</name>
+    <name>Novnc-Dark</name>
     <titleLayout>NLIMC</titleLayout>
     <keepBorder>yes</keepBorder>
     <animateIconify>no</animateIconify>
     <font place="ActiveWindow">
-      <name>DejaVu Sans</name>
+      <name>Inter</name>
       <size>9</size>
       <weight>Bold</weight>
       <slant>Normal</slant>
     </font>
     <font place="InactiveWindow">
-      <name>DejaVu Sans</name>
+      <name>Inter</name>
       <size>9</size>
       <weight>Normal</weight>
       <slant>Normal</slant>
     </font>
     <font place="MenuHeader">
-      <name>DejaVu Sans</name>
-      <size>9</size>
+      <name>Inter</name>
+      <size>10</size>
       <weight>Bold</weight>
       <slant>Normal</slant>
     </font>
     <font place="MenuItem">
-      <name>DejaVu Sans</name>
-      <size>9</size>
+      <name>Inter</name>
+      <size>10</size>
       <weight>Normal</weight>
+      <slant>Normal</slant>
+    </font>
+    <font place="OnScreenDisplay">
+      <name>Inter</name>
+      <size>10</size>
+      <weight>Bold</weight>
       <slant>Normal</slant>
     </font>
   </theme>
@@ -52,8 +58,8 @@
     <number>2</number>
     <firstdesk>1</firstdesk>
     <names>
-      <name>Desktop 1</name>
-      <name>Desktop 2</name>
+      <name>Main</name>
+      <name>Work</name>
     </names>
     <popupTime>0</popupTime>
   </desktops>
@@ -69,7 +75,22 @@
         <command>rofi -show drun</command>
       </action>
     </keybind>
+    <keybind key="W-space">
+      <action name="Execute">
+        <command>rofi -show drun</command>
+      </action>
+    </keybind>
+    <keybind key="W-d">
+      <action name="Execute">
+        <command>rofi -show run</command>
+      </action>
+    </keybind>
     <keybind key="C-A-t">
+      <action name="Execute">
+        <command>lxterminal</command>
+      </action>
+    </keybind>
+    <keybind key="W-Return">
       <action name="Execute">
         <command>lxterminal</command>
       </action>
@@ -79,11 +100,26 @@
         <command>pcmanfm</command>
       </action>
     </keybind>
+    <keybind key="Print">
+      <action name="Execute">
+        <command>scrot /root/Desktop/Screenshot_%Y-%m-%d_%H-%M-%S.png</command>
+      </action>
+    </keybind>
     <keybind key="A-F4">
       <action name="Close"/>
     </keybind>
     <keybind key="A-Tab">
       <action name="NextWindow"/>
+    </keybind>
+    <keybind key="W-1">
+      <action name="GoToDesktop">
+        <to>1</to>
+      </action>
+    </keybind>
+    <keybind key="W-2">
+      <action name="GoToDesktop">
+        <to>2</to>
+      </action>
     </keybind>
     <keybind key="W-Left">
       <action name="UnmaximizeFull"/>
@@ -105,6 +141,9 @@
     </keybind>
     <keybind key="W-Up">
       <action name="ToggleMaximize"/>
+    </keybind>
+    <keybind key="W-Down">
+      <action name="Unmaximize"/>
     </keybind>
   </keyboard>
   <mouse>

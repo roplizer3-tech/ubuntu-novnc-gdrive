@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Lightweight journalctl replacement for the container's simulated services.
+
+Reads the service logs written by systemd_shim from /var/log/systemd-user.
+Supports the common flags used inside the desktop (-u/--unit, -n/--lines,
+-f/--follow, --no-pager, --user, --system).
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import sys
+import time
+
+sys.path.insert(0, "/system-init/lib")
+import systemd_shim as shim  # noqa: E402
+
+LOG_DIR = "/var/log/systemd-user"
+
+
+def unit_log_paths(unit: str, user_mode: bool) -> list[str]:
+    uname = shim.normalize_unit_name(unit)
+    base = shim.escape_unit_name(uname)
+    return [os.path.join(LOG_DIR, f"{base}.log")]
+
+
+def tail_file(path: str, lines: int) -> list[str]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            content = fh.readlines()
+        return content[-lines:] if lines > 0 else content
+    except OSError:
+        return []
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument("-u", "--unit", action="append", default=[])
+    parser.add_argument("-n", "--lines", type=int, default=10)
+    parser.add_argument("-f", "--follow", action="store_true")
+    parser.add_argument("--no-pager", action="store_true")
+    parser.add_argument("--user", action="store_true")
+    parser.add_argument("--system", action="store_true")
+    parser.add_argument("-x", "--catalog", action="store_true")
+    parser.add_argument("-e", "--pager-end", action="store_true")
+    parser.add_argument("-r", "--reverse", action="store_true")
+    parser.add_argument("--no-hostname", action="store_true")
+    parser.add_argument("-o", "--output", default="short")
+    parser.add_argument("-b", "--boot", action="store_true")
+    parser.add_argument("-p", "--priority", default=None)
+    parser.add_argument("-q", "--quiet", action="store_true")
+    parser.add_argument("args", nargs="*")
+    ns, _unknown = parser.parse_known_args()
+
+    units = list(ns.unit)
+    if not units:
+        units = ["*"]
+        paths = sorted(glob.glob(os.path.join(LOG_DIR, "*.log")))
+    else:
+        paths = []
+        for u in units:
+            for p in unit_log_paths(u, user_mode=ns.user):
+                if os.path.isfile(p):
+                    paths.append(p)
+
+    if not paths:
+        for u in units:
+            print(f"-- No entries for {u} --")
+        return 0
+
+    limit = max(1, ns.lines)
+    collected: list[str] = []
+    for path in paths:
+        collected.extend(tail_file(path, limit))
+    if ns.reverse:
+        collected.reverse()
+    collected = collected[-limit:] if len(units) > 1 else collected
+    sys.stdout.write("".join(collected))
+
+    if ns.follow:
+        try:
+            while True:
+                time.sleep(1.0)
+                for path in paths:
+                    extra = tail_file(path, ns.lines)
+                    if extra:
+                        sys.stdout.write("".join(extra))
+                        sys.stdout.flush()
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

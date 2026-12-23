@@ -19,6 +19,7 @@ fi
 TELEGRAM_CHAT="${TELEGRAM_CHAT:-me}"
 BACKUP_NAME="${BACKUP_NAME:-default}"
 BACKUP_INTERVAL="${BACKUP_INTERVAL:-10800}"
+BACKUP_KEEP="${BACKUP_KEEP:-1}"
 
 REMOTE_ARCHIVE="${BACKUP_NAME}.tar.zst"
 
@@ -105,6 +106,13 @@ do_backup() {
     sync_etc_to_persist
     set +e
     tar --warning=no-file-changed --ignore-failed-read \
+      --exclude='./etc/resolv.conf' \
+      --exclude='./etc/hostname' \
+      --exclude='./etc/hosts' \
+      --exclude='./root/.cache' \
+      --exclude='./root/.npm' \
+      --exclude='./root/.local/share/Trash' \
+      --exclude='./var/lib/apt/lists' \
       -I 'zstd -T0 -3' -cf "$tmp" -C "$PERSIST_DIR" .
     tar_rc=$?
     set -e
@@ -112,7 +120,7 @@ do_backup() {
     echo "$LOG_TAG Archiving system directories -> '${REMOTE_ARCHIVE}'..."
     mkdir -p "$META_DIR" /var/lib/tailscale
     if [ ! -f "${META_DIR}/.image_version" ]; then
-      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v3.0" > "${META_DIR}/.image_version"
+      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v4.0" > "${META_DIR}/.image_version"
     fi
     set +e
     tar --warning=no-file-changed --ignore-failed-read \
@@ -120,6 +128,10 @@ do_backup() {
       --exclude='./etc/resolv.conf' \
       --exclude='./etc/hostname' \
       --exclude='./etc/hosts' \
+      --exclude='./root/.cache' \
+      --exclude='./root/.npm' \
+      --exclude='./root/.local/share/Trash' \
+      --exclude='./var/lib/apt/lists' \
       -C "$META_DIR" ./.image_version \
       -C / \
       ./usr ./root ./home ./opt ./var/lib/apt ./var/lib/dpkg ./var/lib/tailscale ./etc
@@ -163,6 +175,7 @@ do_status() {
   echo "Target chat    : ${TELEGRAM_CHAT}"
   echo "Archive name   : ${REMOTE_ARCHIVE}"
   echo "Backup interval: ${BACKUP_INTERVAL}s"
+  echo "Backups kept   : ${BACKUP_KEEP}"
   if [ -n "${TELEGRAM_TEST_DIR:-}" ]; then
     echo "Credentials    : local test dir (${TELEGRAM_TEST_DIR})"
   elif [ -n "${TELEGRAM_API_ID:-}" ] && [ -n "${TELEGRAM_API_HASH:-}" ] && [ -n "${TELEGRAM_SESSION:-}" ]; then

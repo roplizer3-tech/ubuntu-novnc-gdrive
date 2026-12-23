@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v3.0 - Telegram persistence, backup/restore round-trip, unlocked gnome-keyring, systemd/busctl suite)"
+      - name: "Run CI Smoke Tests (v4.0 - Node.js 26 + Python 3.15, modern Openbox UI, fast systemd shim + watchdog, Telegram persistence round-trip)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-telegram
@@ -74,6 +74,38 @@ jobs:
           UIJS_HDR=$(curl -sfI http://127.0.0.1:6080/_novnc/v15/app/ui.js)
           echo "$UIJS_HDR" | grep -qi "cache-control:.*no-store"
 
+          echo "Checking latest runtimes (Node.js LTS + Python)..."
+          docker exec ci-test node --version | grep -q '^v26\.15\.1$'
+          docker exec ci-test npm --version >/dev/null
+          docker exec ci-test node -e 'console.log(process.version)'
+          docker exec ci-test python3 --version | grep -q 'Python 3\.15'
+          docker exec ci-test python --version | grep -q 'Python 3\.15'
+          docker exec ci-test python3 -m pip --version | grep -q 'python 3\.15'
+          docker exec ci-test python3 -c "import telethon; print(telethon.__version__)"
+          docker exec ci-test /usr/bin/python3 --version | grep -q 'Python 3\.12'
+          docker exec ci-test /usr/bin/python3 -c "import telethon, cryptg"
+          docker exec ci-test bash -c 'python3 -m venv /tmp/ci-venv && /tmp/ci-venv/bin/python -m pip --version >/dev/null && rm -rf /tmp/ci-venv'
+
+          echo "Checking modern Openbox theme, wallpaper, icons and config migration..."
+          docker exec ci-test bash -c '
+            set -e
+            test -f /usr/share/themes/Novnc-Dark/openbox-3/themerc
+            ls /usr/share/themes/Novnc-Dark/openbox-3/*.xbm >/dev/null
+            test -s /system-init/config/wallpaper/novnc-dark.png
+            test -d /usr/share/icons/breeze-dark
+            fc-list | grep -qi "Inter"
+            python3 -c "import xml.etree.ElementTree as ET; ET.parse(\"/root/.config/openbox/rc.xml\"); ET.parse(\"/root/.config/openbox/menu.xml\")"
+            grep -q "Novnc-Dark" /root/.config/openbox/rc.xml
+            grep -q "breeze-dark" /root/.config/gtk-3.0/settings.ini
+            grep -q "novnc-dark.png" /root/.config/pcmanfm/LXDE/desktop-items-0.conf
+            grep -q "Inter" /root/.config/tint2/tint2rc
+            grep -q "scrot" /root/.config/openbox/rc.xml
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.0" ]
+            backup-status | grep -q "Backups kept"
+            test -f /root/.config/lxterminal/lxterminal.conf
+            test -f /root/.config/gtk-4.0/settings.ini
+          '
+
           echo "Checking simulated systemd suite..."
           for svc in cproc-sync xvnc novnc port-gateway gateway-nginx tailscale telegram-backup; do
             status=$(docker exec ci-test systemctl is-active "$svc")
@@ -87,12 +119,23 @@ jobs:
           docker exec ci-test sys-status >/dev/null
           SYS_STATUS_OUT=$(docker exec ci-test sys-status)
           echo "$SYS_STATUS_OUT" | grep -q "Telegram Backup"
+          echo "$SYS_STATUS_OUT" | grep -q "v4.0"
+          echo "$SYS_STATUS_OUT" | grep -q "Node.js"
           docker exec ci-test python3 -c "import telethon, cryptg"
           if docker exec ci-test sh -c "command -v rclone" >/dev/null 2>&1; then
             echo "ERROR: legacy rclone binary should not be installed!"
             exit 1
           fi
           [ "$(docker exec ci-test stat -c %a /run/secrets/telegram.env)" = "600" ]
+
+          echo "Checking fast systemctl shim (system scope)..."
+          [ "$(docker exec ci-test systemctl show --property=ActiveState --value xvnc.service)" = "active" ]
+          docker exec ci-test systemctl status xvnc.service >/dev/null
+          docker exec ci-test systemctl list-units | grep -q "xvnc.service"
+          docker exec ci-test systemctl is-enabled xvnc.service | grep -q "enabled"
+          docker exec ci-test systemctl cat xvnc.service | grep -q "ExecStart="
+          docker exec ci-test systemctl is-system-running | grep -q "running"
+          docker exec ci-test systemctl | head -1 >/dev/null 2>&1 || true
 
           echo "Checking busctl, loginctl, and systemctl --user lifecycle..."
           docker exec ci-test bash -c '
@@ -152,6 +195,48 @@ jobs:
             rm -f /root/.config/systemd/user/ci-user-demo.service
           '
 
+          echo "Checking service watchdog (restarts crashed units, respects manual stop)..."
+          docker exec ci-test bash -c '
+            set -e
+            mkdir -p /root/.config/systemd/user
+            cat > /root/.config/systemd/user/ci-watch.service <<EOF
+[Unit]
+Description=CI Watchdog Demo
+[Service]
+Type=simple
+Restart=always
+RestartSec=1
+ExecStart=/bin/sleep 300
+[Install]
+WantedBy=default.target
+EOF
+            systemctl --user daemon-reload
+            systemctl --user enable --now ci-watch.service
+            PID1=$(systemctl --user show ci-watch.service --property=MainPID --value)
+            echo "watchdog initial pid=$PID1"
+            kill -9 "$PID1"
+            ACTIVE=""
+            PID2=""
+            for i in $(seq 1 24); do
+              ACTIVE=$(systemctl --user is-active ci-watch.service || true)
+              PID2=$(systemctl --user show ci-watch.service --property=MainPID --value)
+              if [ "$ACTIVE" = "active" ] && [ -n "$PID2" ] && [ "$PID2" != "0" ] && [ "$PID2" != "$PID1" ]; then
+                break
+              fi
+              sleep 0.5
+            done
+            echo "watchdog new pid=$PID2 active=$ACTIVE"
+            [ "$ACTIVE" = "active" ]
+            [ -n "$PID2" ] && [ "$PID2" != "0" ] && [ "$PID2" != "$PID1" ]
+            systemctl --user disable --now ci-watch.service
+            sleep 3
+            if systemctl --user is-active --quiet ci-watch.service; then
+              echo "ERROR: manually stopped unit was restarted by the watchdog!"
+              exit 1
+            fi
+            rm -f /root/.config/systemd/user/ci-watch.service
+          '
+
           echo "Checking Port Gateway HTML login & cookie session auth..."
           LOGIN_HTML=$(curl -sf http://127.0.0.1:6080/_proxy/)
           echo "$LOGIN_HTML" | grep -q "Port Gateway Login"
@@ -208,7 +293,7 @@ jobs:
 
           echo "Checking secret isolation inside Openbox session..."
           OPENBOX_ENV=$(docker exec ci-test bash -c 'pid=$(pgrep -f openbox | head -n1); tr "\0" "\n" < /proc/$pid/environ')
-          if echo "$OPENBOX_ENV" | grep -qE '^(VNC_PASSWORD|TELEGRAM_API_ID|TELEGRAM_API_HASH|TELEGRAM_SESSION|TELEGRAM_CHAT|TELEGRAM_TEST_DIR|BACKUP_NAME|BACKUP_INTERVAL|TAILSCALE_API_KEY|TAILSCALE_AUTHKEY)='; then
+          if echo "$OPENBOX_ENV" | grep -qE '^(VNC_PASSWORD|TELEGRAM_API_ID|TELEGRAM_API_HASH|TELEGRAM_SESSION|TELEGRAM_CHAT|TELEGRAM_TEST_DIR|BACKUP_NAME|BACKUP_INTERVAL|BACKUP_KEEP|TAILSCALE_API_KEY|TAILSCALE_AUTHKEY)='; then
             echo "ERROR: Secret leaked into Openbox environment!"
             exit 1
           fi
@@ -269,6 +354,16 @@ jobs:
           RESTORED_VAL=$(docker exec ci-test-restore cat /root/ci_ok.txt)
           [ "$RESTORED_VAL" = "ci_persist_ok" ]
 
+          echo "Checking restored container runtimes and UI config..."
+          docker exec ci-test-restore node --version | grep -q '^v26\.15\.1$'
+          docker exec ci-test-restore python3 --version | grep -q 'Python 3\.15'
+          docker exec ci-test-restore bash -c '
+            set -e
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.0" ]
+            grep -q "Novnc-Dark" /root/.config/openbox/rc.xml
+            test -s /system-init/config/wallpaper/novnc-dark.png
+          '
+
           for d in /root /usr /home /opt /var/lib/apt /var/lib/dpkg /var/lib/tailscale; do
             docker exec ci-test-restore bash -c "[ -d '$d' ] && [ ! -L '$d' ] && [ \"\$(realpath '$d')\" = '$d' ]"
           done
@@ -288,7 +383,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v3.0 Telegram persistence CI smoke tests passed!"
+          echo "All v4.0 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

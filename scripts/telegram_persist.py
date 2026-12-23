@@ -23,6 +23,7 @@ Environment:
     TELEGRAM_SESSION     Telethon StringSession for the account
     TELEGRAM_CHAT        chat id (-100...), @username, "me", or chat title
     BACKUP_NAME          logical backup name used in captions / file names
+    BACKUP_KEEP          number of newest backups to keep per backup name (default 1)
     TELEGRAM_TEST_DIR    CI-only: use a local directory instead of Telegram
 """
 
@@ -57,6 +58,13 @@ def env(name: str, default: str = "") -> str:
 
 def backup_name() -> str:
     return env("BACKUP_NAME", "default") or "default"
+
+
+def backup_keep() -> int:
+    try:
+        return max(1, int(env("BACKUP_KEEP", "1") or "1"))
+    except ValueError:
+        return 1
 
 
 def caption_marker(name: str) -> str:
@@ -308,15 +316,18 @@ async def delete_old_backups(client, entity, keep_id: int, remote_name: str, nam
                 found.append(message.id)
         return found
 
+    keep = backup_keep()
     try:
         stale = await collect(search=CAPTION_TOKEN, limit=100)
         if not stale:
             stale = await collect(limit=300)
-        if not stale:
+        # Messages arrive newest-first; retain the newest (keep - 1) older copies.
+        drop = stale[max(0, keep - 1):]
+        if not drop:
             return
-        for start in range(0, len(stale), 100):
-            await client.delete_messages(entity, stale[start:start + 100])
-        log(f"removed {len(stale)} older backup message(s) for {name!r}")
+        for start in range(0, len(drop), 100):
+            await client.delete_messages(entity, drop[start:start + 100])
+        log(f"removed {len(drop)} older backup message(s) for {name!r} (keeping latest {keep})")
     except Exception as exc:  # cleanup failure must not fail the backup
         log(f"warning: could not remove old backup messages: {type(exc).__name__}: {exc}")
 

@@ -530,6 +530,9 @@ def start_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) ->
 def stop_unit(unit: str, user_mode: bool = True) -> Tuple[bool, str]:
     unit = normalize_unit_name(unit)
     active, pid, st = is_unit_active(unit, user_mode=user_mode)
+    # Persist manual_stop before signalling so the supervisor never fights `systemctl stop`.
+    st["manual_stop"] = True
+    write_unit_state(unit, st, user_mode=user_mode)
     if pid > 0 and active:
         try:
             os.killpg(pid, signal.SIGTERM)
@@ -554,6 +557,7 @@ def stop_unit(unit: str, user_mode: bool = True) -> Tuple[bool, str]:
     st["active"] = False
     st["remain_active"] = False
     st["exited_at_usec"] = int(time.time() * 1_000_000)
+    st["manual_stop"] = True
     write_unit_state(unit, st, user_mode=user_mode)
     return True, ""
 

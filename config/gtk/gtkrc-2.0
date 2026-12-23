@@ -1,4 +1,8 @@
 gtk-theme-name="Adwaita-dark"
-gtk-icon-theme-name="gnome"
-gtk-fallback-icon-theme="Tango"
-gtk-font-name="DejaVu Sans 10"
+gtk-icon-theme-name="breeze-dark"
+gtk-fallback-icon-theme="Adwaita"
+gtk-font-name="Inter 10"
+gtk-xft-antialias=1
+gtk-xft-hinting=1
+gtk-xft-hintstyle="hintslight"
+gtk-xft-rgba="rgb"
