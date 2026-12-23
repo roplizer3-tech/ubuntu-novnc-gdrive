@@ -62,6 +62,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zip \
     xz-utils \
     bzip2 \
+    libatomic1 \
     tini \
     zstd \
     tar \
@@ -253,7 +254,7 @@ COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
 RUN cp /usr/share/themes/Breeze-ob/openbox-3/*.xbm /usr/share/themes/Novnc-Dark/openbox-3/ \
-    && command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f /usr/share/icons/breeze-dark >/dev/null 2>&1 || true \
+    && { command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f /usr/share/icons/breeze-dark >/dev/null 2>&1 || true; } \
     && echo "v4.0" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
