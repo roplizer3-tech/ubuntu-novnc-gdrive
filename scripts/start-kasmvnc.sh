@@ -29,7 +29,8 @@ if [ "$VNC_FPS" -lt 5 ]; then VNC_FPS=5; fi
 if [ "$VNC_FPS" -gt 60 ]; then VNC_FPS=60; fi
 
 export HOME=/root
-mkdir -p /root/.vnc
+mkdir -p /root/.vnc /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
 rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.vnc/*.pid 2>/dev/null || true
 
 # Managed KasmVNC config and session startup script (refreshed every boot).

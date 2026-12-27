@@ -51,6 +51,7 @@ jobs:
                 echo "=== CONTAINER LOGS ($c) ==="; docker logs "$c" || true
                 echo "=== PS ($c) ==="; docker exec "$c" ps aux || true
                 echo "=== SYSTEMCTL STATUS ($c) ==="; docker exec "$c" systemctl status cproc-sync kasmvnc desktop-auth port-gateway gateway-nginx telegram-backup || true
+                echo "=== KASMVNC LOG ($c) ==="; docker exec "$c" bash -c 'tail -80 /var/log/systemd-user/kasmvnc_2eservice.log 2>/dev/null; echo "--- ~/.vnc logs ---"; for f in /root/.vnc/*.log; do [ -f "$f" ] && echo "--- $f" && tail -60 "$f"; done' || true
                 docker rm -f "$c" || true
               fi
             done
