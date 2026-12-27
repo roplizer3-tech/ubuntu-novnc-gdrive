@@ -205,11 +205,13 @@ jobs:
             set -e
             [ "$(readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
             [ "$(readlink -f /usr/bin/vncpasswd)" = "/usr/bin/kasmvncpasswd" ]
+            mv /usr/bin/Xvnc /tmp/Xvnc.alt
             printf "#!/bin/sh\nexit 1\n" > /usr/bin/Xvnc
             chmod +x /usr/bin/Xvnc
             /system-init/scripts/fix-desktop-runtime.sh
             [ "$(readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
             [ "$(readlink -f /usr/bin/vncpasswd)" = "/usr/bin/kasmvncpasswd" ]
+            rm -f /tmp/Xvnc.alt
           '
 
           echo "Checking end-to-end KasmVNC login -> asset -> WebSocket probe..."
