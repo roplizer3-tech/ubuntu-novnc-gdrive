@@ -85,6 +85,7 @@ Status files: `/run/last_restore`, `/run/last_backup`. Helper commands: `/usr/lo
 | Path | Purpose |
 |---|---|
 | `Dockerfile` | Ubuntu 24.04 image: desktop stack, Node.js 26 LTS, Python 3.15, Telethon, Tailscale, noVNC 1.7.0, theme assets, systemd simulator |
+| `docs/ROADMAP_v4.x.md` | v4.x development roadmap: verified baseline, metrics, v4.2 fast restore/backup v2, v4.3 Control Center/security, v4.4 CI/observability |
 | `scripts/entrypoint.sh` | Secret isolation, restore, persistent-dir migration, service startup, shutdown backup |
 | `scripts/xstartup` | Openbox session, versioned config migration, keyring unlock, auto-respawning pcmanfm/tint2 |
 | `scripts/systemctl-wrapper` | Fast system + user `systemctl` implementation over `systemd_shim` (with core fallback) |

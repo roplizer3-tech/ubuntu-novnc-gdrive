@@ -15,13 +15,14 @@ Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in proje
 | Boot errors | Distro `nginx.service` (restored from old `/etc`) tried to bind `:6080` at every boot and logged `Address already in use`; host-only `e2scrub_reap.service` ran pointlessly | Both units removed at build time and on every boot |
 | Desktop warnings | GTK AT-SPI warning spam in `/var/log/desktop-shell.log` | `NO_AT_BRIDGE=1` + `GTK_MODULES` unset in the session |
 
-Measured on `ubuntu-desk-4` (v4.1, cgroup limits `cpu.max=200000 100000`, `memory.max=2 GiB`):
+Measured on v4.1.1 after deploying to all three apps (cgroup limits `cpu.max=200000 100000`, `memory.max=2 GiB`):
 
-- ~34 tasks idle; working set (anon) ~113 MB; `memory.current` ~763 MB is mostly reclaimable page cache (620 MB file cache, 179 MB slab).
-- `nproc` inside a plain non-login `run_command` still shows the host's 10 CPUs; the login shell uses the cgroup-aware `LD_PRELOAD` wrapper (`nproc` → 2).
-- `/proc/loadavg` and `free` in a non-wrapped shell are host-wide and include host steal; they do **not** represent container usage. Use cgroup `cpu.stat`, `memory.stat`, `memory.current`, and `pids.current` for real measurements.
-- Telegram backup archives are ~362 MB (`~346 MB` compressed `.tar.zst`); the container's `/usr` is ~1.3 GB.
-- Cold rebuild/restore to healthy HTTP 302 takes ~2.3–2.5 minutes; most of that is restore + overlay copy-up while replacing `/usr`.
+- Idle CPU: ~1.2–1.5% of the 2-vCPU cgroup while sampling (includes probe overhead); ~63–65 pids per container.
+- Working set (anon): ~113–118 MB; `memory.current` ~1.4–1.6 GB is mostly reclaimable page cache after restore — judge leaks by `anon` and `slab`, not `memory.current` alone.
+- Process set is quiet: 2 Nginx processes, 1 Xvnc, 1 websockify, Openbox, tint2, pcmanfm, cproc-sync, port-gateway, watchdog, Tailscale; no distro `nginx.service` or `e2scrub_reap.service` units/logs.
+- `/proc/loadavg` and `free` in a non-wrapped `run_command` shell are host-wide (host load ~15, ~22% steal observed) and do **not** represent container usage. Use cgroup `cpu.stat`, `memory.stat`, `memory.current`, and `pids.current` for real measurements. `nproc` in a plain non-login shell also shows the host's 10 CPUs; login shells load the cgroup-aware `LD_PRELOAD` wrapper.
+- Telegram backup archives: `ubuntu-desk-3` and `ubuntu-desk-4` are ~346 MB compressed (`362,121,5xx` bytes); `ubuntu-desk-5` is ~590 MB compressed (`618,296,180` bytes) because it has Chromium installed and ~196 MB in `/root/.config/chromium` (profile + caches). `/usr` is ~1.3 GB on desk-3/4 and ~1.7 GB on desk-5.
+- Cold rebuild/restore to healthy HTTP 302 takes ~2.3–2.5 minutes; most of that is restore + overlay copy-up while replacing `/usr`. Backups took ~230 s each (desk-3/4) and ~5 min when desk-3 and desk-5 ran concurrently; upload is the dominant cost.
 
 ## 2. Goals and success metrics
 
@@ -33,7 +34,7 @@ Measured on `ubuntu-desk-4` (v4.1, cgroup limits `cpu.max=200000 100000`, `memor
 | VNC lockout after 5+ aborted logins | none | none (CI-tested) |
 | Two simultaneous clients | shared session | both stay connected (CI-tested) |
 | Boot/restore to healthy noVNC | ~140 s, 502 during restore | < 45 s warm, < 15 s HTTP maintenance page |
-| Backup archive size | ~346 MB | < 180 MB compressed |
+| Backup archive size | ~346 MB (desk-3/4), ~590 MB (desk-5, Chromium) | < 220 MB for desk-3/4, < 350 MB for desk-5 |
 | Backup duration | ~1–2 min (network dependent) | < 60 s typical |
 | Unexpected service restarts | 0 | 0 over 7-day soak |
 | CI coverage | smoke + round-trip | + RFB/WebSocket auth/concurrency, perf budget, restore-time gate |
@@ -63,6 +64,7 @@ Measured on `ubuntu-desk-4` (v4.1, cgroup limits `cpu.max=200000 100000`, `memor
 3. **Maintenance page during boot:** tiny Nginx (or built-in `nc`/Python response) serving `503` + auto-refresh page while restoring, so users never see a raw 502.
 4. **Backup v2:**
    - Exclude `/usr/share/doc`, `/usr/share/man`, `/usr/share/locale`, and other regenerable data; tune `zstd` level/threads.
+   - Exclude regenerable Chromium/Chrome caches (`Cache`, `Code Cache`, `GPUCache`, `Dawn*Cache`, `Service Worker/CacheStorage`, `component_crx_cache`, `WasmTtsEngine`) while keeping bookmarks/passwords/history — this should remove most of desk-5's ~196 MB profile bloat from backups.
    - Skip upload when nothing changed (state hash); retry with exponential backoff; confirm message id after upload; retention cleanup only after verification.
    - Keep secrets out of archives; add archive-level encryption (opt-in `BACKUP_PASSPHRASE`, age/GPG) with a documented recovery warning.
 5. **System simulation hardening (same release):**
@@ -70,7 +72,7 @@ Measured on `ubuntu-desk-4` (v4.1, cgroup limits `cpu.max=200000 100000`, `memor
    - Watchdog: HTTP/port readiness probes for `gateway-nginx` and `novnc`, memory guard for pcmanfm/tint2, optional Telegram alert on repeated restarts.
    - Audit installed packages and remove unused defaults; verify `/etc/profile.d/cproc-isolation.sh` is loaded by interactive shells.
 
-**Exit criteria:** warm restore < 45 s, archive < 180 MB, no 502 gap > 5 s, three consecutive restore drills pass, idle anon memory unchanged or lower.
+**Exit criteria:** warm restore < 45 s, archive sizes below targets above, no 502 gap > 5 s, three consecutive restore drills pass, idle anon memory unchanged or lower.
 
 ### P2 — v4.3.0: lightweight Control Center + security (3–6 weeks)
 
