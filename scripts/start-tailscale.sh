@@ -105,7 +105,7 @@ done
 
 # Wait for local Nginx before configuring Funnel
 for _ in $(seq 1 40); do
-  if curl -s -o /dev/null "http://127.0.0.1:${PORT}/_novnc/v15/vnc.html"; then
+  if curl -s -o /dev/null "http://127.0.0.1:${PORT}/_novnc/v17/vnc.html"; then
     break
   fi
   sleep 0.5
@@ -128,12 +128,14 @@ TS_DIRECT_URL=""
 TS_FUNNEL_URL=""
 TS_PROXY_URL=""
 
+NOVNC_QUERY="path=_novnc/websockify&autoconnect=true&resize=${VNC_RESIZE:-scale}&quality=${VNC_QUALITY:-5}&compression=${VNC_COMPRESSION:-5}"
+
 if [ -n "$TS_IP" ]; then
-  TS_DIRECT_URL="http://${TS_IP}:${PORT}/_novnc/v15/vnc.html?path=_novnc/websockify&autoconnect=true&resize=scale&quality=6&compression=2"
+  TS_DIRECT_URL="http://${TS_IP}:${PORT}/_novnc/v17/vnc.html?${NOVNC_QUERY}"
 fi
 
 if [ -n "$TS_DNS" ] && [ "$FUNNEL_ON" = "true" ]; then
-  TS_FUNNEL_URL="https://${TS_DNS}/_novnc/v15/vnc.html?path=_novnc/websockify&autoconnect=true&resize=scale&quality=6&compression=2"
+  TS_FUNNEL_URL="https://${TS_DNS}/_novnc/v17/vnc.html?${NOVNC_QUERY}"
   TS_PROXY_URL="https://${TS_DNS}/_proxy/"
 fi
 

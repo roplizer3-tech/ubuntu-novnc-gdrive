@@ -22,7 +22,7 @@ fi
 # ---------------------------------------------------------------------------
 # Managed desktop configuration (versioned migration on image upgrades)
 # ---------------------------------------------------------------------------
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.0')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1')"
 UI_STAMP="/root/.config/.novnc-ui-version"
 
 seed_config() {
@@ -79,6 +79,7 @@ EOF
 fi
 
 # Launch the session: unlocked keyring -> Openbox -> desktop shell (auto-respawning)
+: > /var/log/desktop-shell.log 2>/dev/null || true
 exec dbus-launch --exit-with-session bash -c '
   eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true
   printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true
@@ -102,7 +103,7 @@ exec dbus-launch --exit-with-session bash -c '
 
   (
     while kill -0 "$OB_PID" 2>/dev/null; do
-      pcmanfm --desktop --profile LXDE >/dev/null 2>&1 &
+      pcmanfm --desktop --profile LXDE >> /var/log/desktop-shell.log 2>&1 &
       child=$!
       wait "$child" 2>/dev/null || true
       kill -0 "$OB_PID" 2>/dev/null || break
@@ -112,7 +113,7 @@ exec dbus-launch --exit-with-session bash -c '
 
   (
     while kill -0 "$OB_PID" 2>/dev/null; do
-      tint2 >/dev/null 2>&1 &
+      tint2 >> /var/log/desktop-shell.log 2>&1 &
       child=$!
       wait "$child" 2>/dev/null || true
       kill -0 "$OB_PID" 2>/dev/null || break

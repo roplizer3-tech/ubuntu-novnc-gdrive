@@ -55,8 +55,8 @@ chmod 640 /run/gateway/htpasswd
 cat > /run/secrets/runtime.env <<EOF
 VNC_RESOLUTION='${VNC_RESOLUTION:-1280x720}'
 VNC_FPS='${VNC_FPS:-30}'
-VNC_QUALITY='${VNC_QUALITY:-6}'
-VNC_COMPRESSION='${VNC_COMPRESSION:-2}'
+VNC_QUALITY='${VNC_QUALITY:-5}'
+VNC_COMPRESSION='${VNC_COMPRESSION:-5}'
 VNC_RESIZE='${VNC_RESIZE:-scale}'
 PORT='${PORT:-6080}'
 ISOLATE_RESOURCES='${ISOLATE_RESOURCES:-true}'
@@ -88,7 +88,7 @@ echo "[entrypoint] Checking Telegram restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.0')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then

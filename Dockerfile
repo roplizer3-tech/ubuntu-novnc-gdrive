@@ -196,12 +196,13 @@ RUN TS_TARBALL="$(curl -fsSL 'https://pkgs.tailscale.com/stable/?mode=json' | jq
     && ln -sfn /system-init/bin/tailscaled /usr/sbin/tailscaled \
     && rm -rf /tmp/tailscale.tgz /tmp/tailscale_*_amd64
 
-# Install rock-solid noVNC v1.5.0
-RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o /tmp/novnc.tar.gz \
+# Install noVNC v1.7.0 (latest stable) with docs/tests pruned
+RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz -o /tmp/novnc.tar.gz \
     && tar -xzf /tmp/novnc.tar.gz -C /tmp \
-    && cp -a /tmp/noVNC-1.5.0/* /system-init/novnc/ \
+    && cp -a /tmp/noVNC-1.7.0/* /system-init/novnc/ \
+    && rm -rf /system-init/novnc/docs /system-init/novnc/tests /system-init/novnc/package.json \
     && find /system-init/novnc -exec touch {} + \
-    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.5.0
+    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.7.0
 
 # Install docker-systemctl-replacement core as a fallback (pinned to last known-good commit)
 RUN DSCT=7dcf94d769a17edb2a5a0e4642e4c4276cb0476a \
@@ -250,12 +251,11 @@ COPY config/wallpaper/novnc-dark.png /system-init/config/wallpaper/novnc-dark.pn
 COPY config/themes/Novnc-Dark/openbox-3/themerc /usr/share/themes/Novnc-Dark/openbox-3/themerc
 COPY config/desktop/*.desktop /system-init/config/desktop/
 COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.desktop
-COPY novnc/index.html /system-init/novnc/index.html
 COPY systemd/units/*.service /system-init/units/
 
 RUN cp /usr/share/themes/Breeze-ob/openbox-3/*.xbm /usr/share/themes/Novnc-Dark/openbox-3/ \
     && { command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f /usr/share/icons/breeze-dark >/dev/null 2>&1 || true; } \
-    && echo "v4.0" > /system-init/.image_version \
+    && echo "v4.1" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \

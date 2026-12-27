@@ -2,7 +2,8 @@
 
 Lightweight **Ubuntu 24.04 Minimal** cloud desktop for CranL apps, with full-system persistence stored in **Telegram** over MTProto (Telethon).
 
-- **Desktop (v4.0):** TigerVNC + noVNC behind Nginx gateway, Openbox with a custom **Novnc-Dark** theme, tint2 top panel, pcmanfm desktop with a lightweight generated wallpaper, rofi launcher, lxterminal (Catppuccin palette), Breeze Dark icons, Inter UI font, scrot screenshots.
+- **Desktop (v4.1):** TigerVNC + noVNC **v1.7.0** behind Nginx gateway, Openbox with a custom **Novnc-Dark** theme, tint2 top panel, pcmanfm desktop with a lightweight generated wallpaper, rofi launcher, lxterminal (Catppuccin palette), Breeze Dark icons, Inter UI font, scrot screenshots.
+- **VNC performance & reliability (v4.1):** noVNC static assets are served directly by Nginx with **gzip + 24h browser cache** (websockify only relays the WebSocket), single Nginx worker matching container limits, **TigerVNC blacklisting disabled** (`-UseBlacklist=0`) so the localhost websockify proxy can never lock out clients after failed/aborted logins, **shared sessions** (`-AlwaysShared=1`) so phone + desktop clients do not kick each other, framebuffer comparison enabled (`-CompareFB=2`), and tuned defaults (30 FPS, quality 5, compression 5). Desktop shell stderr goes to `/var/log/desktop-shell.log`.
 - **Runtimes:** **Node.js v26.15.1 LTS** (`node`, `npm`, `npx`) and **Python 3.15** as the default user-facing `python3`/`pip3`; the system `/usr/bin/python3` (3.12) is kept for apt packages and the persistence helper. Telethon is available for both interpreters, and `python3 -m venv` works.
 - **VPN:** userspace Tailscale client/daemon with optional Funnel.
 - **System simulation:** fast custom `systemctl`/`systemctl --user` wrapper backed by `systemd_shim` (systemctl3-core is only used as a fallback for rare subcommands), lightweight `journalctl`, `loginctl`/`busctl` shims, cgroup resource isolation, and a single-process service watchdog that restarts crashed units with backoff while honouring manual `systemctl stop`.
@@ -24,7 +25,7 @@ Lightweight **Ubuntu 24.04 Minimal** cloud desktop for CranL apps, with full-sys
 | `BACKUP_KEEP` | no | `1` | Number of newest backups kept per `BACKUP_NAME` |
 | `TELEGRAM_TEST_DIR` | CI only | — | Use a local directory instead of Telegram (simulates the chat) |
 | `VNC_PASSWORD` | no | `ubuntu1234` (warned) | noVNC / Port Gateway password |
-| `VNC_RESOLUTION`, `VNC_FPS`, `VNC_QUALITY`, `VNC_COMPRESSION`, `VNC_RESIZE` | no | `1280x720`, `30`, `6`, `2`, `scale` | VNC tuning |
+| `VNC_RESOLUTION`, `VNC_FPS`, `VNC_QUALITY`, `VNC_COMPRESSION`, `VNC_RESIZE` | no | `1280x720`, `30`, `5`, `5`, `scale` | VNC tuning (lower quality/compression = less bandwidth; raise `VNC_COMPRESSION` for slow mobile links) |
 | `PORT` | no | `6080` | Public noVNC port |
 | `ISOLATE_RESOURCES` | no | `true` | Enable libcgroup LD_PRELOAD isolation |
 | `TAILSCALE_API_KEY`, `TAILSCALE_AUTHKEY`, `TAILSCALE_HOSTNAME`, `TAILSCALE_FUNNEL` | no | — | Tailscale VPN / Funnel configuration |
@@ -45,7 +46,13 @@ Secrets are written once at boot to `/run/secrets/telegram.env` (mode `600`) and
 | `Super+Left/Right/Up/Down` | Snap left/right, maximize, unmaximize |
 | `Alt+Tab`, `Alt+F4` | Window switcher, close window |
 
-Managed desktop configs are versioned (`/root/.config/.novnc-ui-version`, currently `v4.0`) and refreshed automatically on image upgrades while keeping user files in `/root` intact.
+Managed desktop configs are versioned (`/root/.config/.novnc-ui-version`, currently `v4.1`) and refreshed automatically on image upgrades while keeping user files in `/root` intact.
+
+## VNC performance notes
+
+- noVNC is served from `/_novnc/v17/` directly by Nginx (`alias /system-init/novnc/`) with gzip and `Cache-Control: public, max-age=86400`; websockify (`127.0.0.1:6081`) only handles the WebSocket relay. Nginx runs a single worker (`worker_processes 1`) to match the 1–2 vCPU container quota instead of spawning one per host CPU.
+- TigerVNC runs shared (`-AlwaysShared=1`), with pixel comparison (`-CompareFB=2`) and without IP blacklisting (`-UseBlacklist=0`). Blacklisting is intentionally disabled because every client reaches Xvnc through the local websockify proxy (source `127.0.0.1`), so a few aborted/unauthenticated attempts — e.g. closing the page before entering the password — would otherwise lock out every device for 10+ minutes.
+- Defaults are `VNC_FPS=30`, `VNC_QUALITY=5`, `VNC_COMPRESSION=5`. On very slow mobile links you can lower quality to 4–5 or raise compression to 6–7 per app.
 
 ## Telegram setup (one-time)
 
@@ -77,7 +84,7 @@ Status files: `/run/last_restore`, `/run/last_backup`. Helper commands: `/usr/lo
 
 | Path | Purpose |
 |---|---|
-| `Dockerfile` | Ubuntu 24.04 image: desktop stack, Node.js 26 LTS, Python 3.15, Telethon, Tailscale, noVNC, theme assets, systemd simulator |
+| `Dockerfile` | Ubuntu 24.04 image: desktop stack, Node.js 26 LTS, Python 3.15, Telethon, Tailscale, noVNC 1.7.0, theme assets, systemd simulator |
 | `scripts/entrypoint.sh` | Secret isolation, restore, persistent-dir migration, service startup, shutdown backup |
 | `scripts/xstartup` | Openbox session, versioned config migration, keyring unlock, auto-respawning pcmanfm/tint2 |
 | `scripts/systemctl-wrapper` | Fast system + user `systemctl` implementation over `systemd_shim` (with core fallback) |

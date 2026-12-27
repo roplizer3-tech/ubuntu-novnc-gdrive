@@ -11,8 +11,8 @@ if [ -f /run/secrets/runtime.env ]; then
 fi
 
 PORT="${PORT:-6080}"
-VNC_QUALITY="${VNC_QUALITY:-6}"
-VNC_COMPRESSION="${VNC_COMPRESSION:-2}"
+VNC_QUALITY="${VNC_QUALITY:-5}"
+VNC_COMPRESSION="${VNC_COMPRESSION:-5}"
 VNC_RESIZE="${VNC_RESIZE:-scale}"
 
 mkdir -p /etc/nginx/conf.d /etc/port-gateway /var/log/nginx /var/lib/nginx/body

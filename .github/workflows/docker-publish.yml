@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v4.0 - Node.js 26 + Python 3.15, modern Openbox UI, fast systemd shim + watchdog, Telegram persistence round-trip)"
+      - name: "Run CI Smoke Tests (v4.1 - noVNC 1.7 via nginx static+gzip, VNC tuning, 1 nginx worker, Node.js 26 + Python 3.15, fast systemd shim, Telegram round-trip)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-telegram
@@ -58,7 +58,7 @@ jobs:
 
           echo "Waiting for noVNC HTTP 200 via Nginx Gateway..."
           for i in $(seq 1 45); do
-            if curl -sf http://127.0.0.1:6080/_novnc/vnc.html >/dev/null; then
+            if curl -sf http://127.0.0.1:6080/_novnc/v17/vnc.html >/dev/null; then
               echo "noVNC via Nginx ready on attempt $i"
               break
             fi
@@ -70,9 +70,12 @@ jobs:
           done
 
           ROOT_HDR=$(curl -sI http://127.0.0.1:6080/)
-          echo "$ROOT_HDR" | grep -qi "location: /_novnc/v15/vnc.html"
-          UIJS_HDR=$(curl -sfI http://127.0.0.1:6080/_novnc/v15/app/ui.js)
-          echo "$UIJS_HDR" | grep -qi "cache-control:.*no-store"
+          echo "$ROOT_HDR" | grep -qi "location: /_novnc/v17/vnc.html"
+          UIJS_HDR=$(curl -sf -H "Accept-Encoding: gzip" -D - -o /dev/null http://127.0.0.1:6080/_novnc/v17/app/ui.js)
+          echo "$UIJS_HDR" | grep -qi "cache-control:.*max-age=86400"
+          echo "$UIJS_HDR" | grep -qi "content-encoding: gzip"
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/_novnc/v17/vnc.html)" = "200" ]
+          echo "noVNC static assets served by nginx with gzip + cache OK"
 
           echo "Checking latest runtimes (Node.js LTS + Python)..."
           docker exec ci-test node --version | grep -q '^v26\.15\.1$'
@@ -100,10 +103,13 @@ jobs:
             grep -q "novnc-dark.png" /root/.config/pcmanfm/LXDE/desktop-items-0.conf
             grep -q "Inter" /root/.config/tint2/tint2rc
             grep -q "scrot" /root/.config/openbox/rc.xml
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.0" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.1" ]
             backup-status | grep -q "Backups kept"
             test -f /root/.config/lxterminal/lxterminal.conf
             test -f /root/.config/gtk-4.0/settings.ini
+            test -f /system-init/novnc/vnc.html
+            test -f /system-init/novnc/core/rfb.js
+            test ! -d /system-init/novnc/tests
           '
 
           echo "Checking simulated systemd suite..."
@@ -119,7 +125,7 @@ jobs:
           docker exec ci-test sys-status >/dev/null
           SYS_STATUS_OUT=$(docker exec ci-test sys-status)
           echo "$SYS_STATUS_OUT" | grep -q "Telegram Backup"
-          echo "$SYS_STATUS_OUT" | grep -q "v4.0"
+          echo "$SYS_STATUS_OUT" | grep -q "v4.1"
           echo "$SYS_STATUS_OUT" | grep -q "Node.js"
           docker exec ci-test python3 -c "import telethon, cryptg"
           if docker exec ci-test sh -c "command -v rclone" >/dev/null 2>&1; then
@@ -136,6 +142,16 @@ jobs:
           docker exec ci-test systemctl cat xvnc.service | grep -q "ExecStart="
           docker exec ci-test systemctl is-system-running | grep -q "running"
           docker exec ci-test systemctl | head -1 >/dev/null 2>&1 || true
+
+          echo "Checking VNC performance flags and nginx worker count..."
+          XVNC_CMDLINE=$(docker exec ci-test bash -c 'tr "\0" " " < /proc/$(pgrep -x Xvnc)/cmdline')
+          echo "$XVNC_CMDLINE"
+          echo "$XVNC_CMDLINE" | grep -q -- "-UseBlacklist=0"
+          echo "$XVNC_CMDLINE" | grep -q -- "-AlwaysShared=1"
+          echo "$XVNC_CMDLINE" | grep -q -- "-CompareFB=2"
+          NGINX_PROCS=$(docker exec ci-test pgrep -xc nginx || true)
+          echo "nginx processes: $NGINX_PROCS"
+          [ "$NGINX_PROCS" -eq 2 ]
 
           echo "Checking busctl, loginctl, and systemctl --user lifecycle..."
           docker exec ci-test bash -c '
@@ -342,7 +358,7 @@ jobs:
             test-ubuntu-novnc:ci
 
           for i in $(seq 1 45); do
-            if curl -sf http://127.0.0.1:6080/_novnc/vnc.html >/dev/null; then
+            if curl -sf http://127.0.0.1:6080/_novnc/v17/vnc.html >/dev/null; then
               echo "Restored noVNC via Nginx ready on attempt $i"
               break
             fi
@@ -361,7 +377,7 @@ jobs:
           docker exec ci-test-restore python3 --version | grep -q 'Python 3\.15'
           docker exec ci-test-restore bash -c '
             set -e
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.0" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.1" ]
             grep -q "Novnc-Dark" /root/.config/openbox/rc.xml
             test -s /system-init/config/wallpaper/novnc-dark.png
           '
@@ -385,7 +401,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v4.0 CI smoke tests passed!"
+          echo "All v4.1 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

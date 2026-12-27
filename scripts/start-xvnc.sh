@@ -20,11 +20,11 @@ rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 || true
   -depth 24 \
   -dpi 96 \
   -localhost yes \
-  -AlwaysShared=0 \
-  -DisconnectClients=1 \
+  -AlwaysShared=1 \
   -AcceptSetDesktopSize=1 \
   -FrameRate="$VNC_FPS" \
-  -CompareFB=0 \
+  -CompareFB=2 \
+  -UseBlacklist=0 \
   -SendCutText=1 \
   -AcceptCutText=1 \
   -rfbauth /run/secrets/vncpasswd \
