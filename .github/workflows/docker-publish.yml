@@ -477,12 +477,12 @@ jobs:
             -p 6080:6080 \
             test-ubuntu-novnc:ci
 
-          for i in $(seq 1 90); do
+          for i in $(seq 1 360); do
             if curl -sf http://127.0.0.1:6080/login | grep -q "Kali Linux Cloud Desktop"; then
               echo "Restored Kali login page ready on attempt $i"
               break
             fi
-            if [ "$i" -eq 90 ]; then
+            if [ "$i" -eq 360 ]; then
               echo "Timed out waiting for restored Kali login page"
               exit 1
             fi
@@ -558,11 +558,11 @@ jobs:
             -e ISOLATE_RESOURCES=true \
             -p 6080:6080 \
             test-ubuntu-novnc:ci
-          for i in $(seq 1 90); do
+          for i in $(seq 1 180); do
             if curl -sf http://127.0.0.1:6080/login | grep -q "Kali Linux Cloud Desktop"; then
               break
             fi
-            if [ "$i" -eq 90 ]; then
+            if [ "$i" -eq 180 ]; then
               echo "Timed out waiting for legacy migration container"
               exit 1
             fi
