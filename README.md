@@ -66,6 +66,7 @@ Run the built-in end-to-end probe inside the container (real redirect, login gat
   --auth-json /run/secrets/auth.json
 ```
 
+
 It prints a JSON object with `"ok": true` (plus `ws_upgrade: 101`, `unauth_ws_blocked: true`). In CI the same probe runs with `--password citestpass --bad-attempts 3` before and after the Telegram restore round-trip.
 
 ## Performance and clipboard notes

@@ -39,7 +39,7 @@ server:
       - Cross-Origin-Embedder-Policy=require-corp
       - Cross-Origin-Opener-Policy=same-origin
   advanced:
-    kasm_password_file: /run/secrets/kasmpasswd
+    kasm_password_file: /root/.kasmpasswd
 
 encoding:
   max_frame_rate: __VNC_FPS__

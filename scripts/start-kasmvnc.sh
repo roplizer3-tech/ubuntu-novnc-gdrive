@@ -45,5 +45,8 @@ if [ ! -f /run/secrets/kasmpasswd ]; then
   echo "[kasmvnc] ERROR: /run/secrets/kasmpasswd is missing." >&2
   exit 1
 fi
+# The launcher reads its BasicAuth users from $HOME/.kasmpasswd; refresh it
+# from the boot-generated secret so a restored snapshot can never leave a stale hash.
+install -m 0600 /run/secrets/kasmpasswd /root/.kasmpasswd
 
 exec /usr/bin/kasmvncserver :1 -geometry "$VNC_RESOLUTION" -depth 24 -fg
