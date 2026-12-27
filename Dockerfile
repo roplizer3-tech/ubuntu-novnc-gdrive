@@ -206,7 +206,8 @@ RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz -o
 
 # Install docker-systemctl-replacement core as a fallback (pinned to last known-good commit)
 RUN DSCT=7dcf94d769a17edb2a5a0e4642e4c4276cb0476a \
-    && curl -fsSL "https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/${DSCT}/files/docker/systemctl3.py" -o /system-init/bin/systemctl3-core.py \
+    && (curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/${DSCT}/files/docker/systemctl3.py" -o /system-init/bin/systemctl3-core.py \
+        || curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://cdn.jsdelivr.net/gh/gdraheim/docker-systemctl-replacement@${DSCT}/files/docker/systemctl3.py" -o /system-init/bin/systemctl3-core.py) \
     && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-tmpfiles \
     && printf '#!/bin/sh\nexit 0\n' > /system-init/bin/systemd-sysusers \
     && chmod +x /system-init/bin/systemctl3-core.py /system-init/bin/systemd-tmpfiles /system-init/bin/systemd-sysusers \
