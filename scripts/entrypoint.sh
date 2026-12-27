@@ -20,6 +20,7 @@ TELEGRAM_TEST_DIR='${TELEGRAM_TEST_DIR:-}'
 BACKUP_NAME='${BACKUP_NAME:-default}'
 BACKUP_INTERVAL='${BACKUP_INTERVAL:-10800}'
 BACKUP_KEEP='${BACKUP_KEEP:-1}'
+BACKUP_PART_BYTES='${BACKUP_PART_BYTES:-}'
 EOF
 chmod 600 /run/secrets/telegram.env
 if [ -z "${TELEGRAM_API_ID:-}" ] || [ -z "${TELEGRAM_API_HASH:-}" ] || [ -z "${TELEGRAM_SESSION:-}" ]; then
@@ -70,11 +71,32 @@ echo "[entrypoint] Checking Telegram restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.2.0')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v5.0.0-kali')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
   SAME_FS="true"
+fi
+
+# One-time distro migration: pre-v5 snapshots are Ubuntu 24.04 (v4.x) and
+# contain Ubuntu /usr, /etc, dpkg/apt databases and Openbox/noVNC configs.
+# Restoring those over Kali would create a broken hybrid system, so keep user
+# data (/root, /home, /opt) and the Tailscale node identity, and let the Kali
+# base supply a clean /usr, /etc, dpkg and apt database.
+if [ "$SAME_FS" = "true" ] && [ -d /persist/usr ] && [ "${PERSIST_VER#v5.}" = "$PERSIST_VER" ]; then
+  echo "[entrypoint] Legacy Ubuntu snapshot (${PERSIST_VER:-unknown}) detected; migrating user data to Kali Linux base..."
+  rm -rf /persist/tailscale-state.keep
+  if [ -d /persist/var/lib/tailscale ]; then
+    mkdir -p /persist/tailscale-state.keep
+    cp -a /persist/var/lib/tailscale/. /persist/tailscale-state.keep/
+  fi
+  rm -rf /persist/usr /persist/var /persist/etc /persist/.image_version
+  mkdir -p /persist/var/lib/tailscale
+  if [ -d /persist/tailscale-state.keep ]; then
+    cp -a /persist/tailscale-state.keep/. /persist/var/lib/tailscale/
+    rm -rf /persist/tailscale-state.keep
+  fi
+  PERSIST_VER=""
 fi
 
 # Snapshot base-image accounts before /persist/etc overwrites /etc

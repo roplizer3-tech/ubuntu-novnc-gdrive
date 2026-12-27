@@ -103,7 +103,7 @@ def run_probe(base_url: str, password: str, bad_attempts: int) -> dict:
         raise ProbeError(f"unauthenticated desktop should redirect to /login: status={status} location={headers.get('location')}")
 
     status, _headers, _cookies, body = http_request(base_url, "GET", "/login")
-    if status != 200 or b"Ubuntu Cloud Desktop" not in body or b'name="password"' not in body:
+    if status != 200 or b"Kali Linux Cloud Desktop" not in body or b'name="password"' not in body:
         raise ProbeError(f"login page failed: status={status}")
 
     for index in range(bad_attempts):

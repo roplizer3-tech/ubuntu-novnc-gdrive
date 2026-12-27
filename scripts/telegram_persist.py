@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import secrets
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -42,6 +43,9 @@ EXIT_ERROR = 1
 EXIT_CONFIG = 2
 EXIT_NOT_FOUND = 3
 MAX_ATTEMPTS = 3
+# Telegram's regular document upload limit is 2 GB; keep each part comfortably
+# below it so large Kali archives can be stored as ordered multi-part backups.
+DEFAULT_PART_BYTES = 1800 * 1024 * 1024
 
 
 class ConfigError(Exception):
@@ -71,9 +75,72 @@ def caption_marker(name: str) -> str:
     return f"{CAPTION_TOKEN} {name} "
 
 
-def caption_for(name: str) -> str:
+def part_bytes() -> int:
+    raw = env("BACKUP_PART_BYTES", "")
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return DEFAULT_PART_BYTES
+
+
+def caption_for(name: str, gid: str, part_index: int = 1, part_total: int = 1) -> str:
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    return f"{caption_marker(name)}| {stamp}"
+    return f"{caption_marker(name)}| {stamp} | part {part_index}/{part_total} | gid={gid}"
+
+
+def new_group_id() -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{secrets.token_hex(3)}"
+
+
+GID_RE = re.compile(r"\bgid=([A-Za-z0-9_-]+)")
+PART_RE = re.compile(r"\bpart (\d+)/(\d+)\b")
+
+
+def caption_gid(message) -> str | None:
+    caption = getattr(message, "message", None) or ""
+    match = GID_RE.search(caption)
+    return match.group(1) if match else None
+
+
+def caption_part(message) -> tuple[int, int] | None:
+    caption = getattr(message, "message", None) or ""
+    match = PART_RE.search(caption)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def part_filename(remote_name: str, index: int, total: int) -> str:
+    if total == 1:
+        return remote_name
+    return f"{remote_name}.part{index:03d}"
+
+
+def split_into_parts(local_path: str, limit: int, work_dir: str) -> list[str]:
+    """Split local_path into chunk files inside work_dir; returns ordered paths."""
+    os.makedirs(work_dir, exist_ok=True)
+    paths: list[str] = []
+    with open(local_path, "rb") as src:
+        index = 1
+        while True:
+            chunk = src.read(limit)
+            if not chunk:
+                break
+            path = os.path.join(work_dir, f"part{index:03d}")
+            with open(path, "wb") as dst:
+                dst.write(chunk)
+            paths.append(path)
+            index += 1
+    if not paths:
+        path = os.path.join(work_dir, "part001")
+        open(path, "wb").close()
+        paths.append(path)
+    return paths
 
 
 def test_dir() -> str:
@@ -215,7 +282,9 @@ def is_backup_message(message, remote_name: str, name: str) -> bool:
     if getattr(message, "document", None) is None:
         return False
     caption = getattr(message, "message", None) or ""
-    return document_filename(message) == remote_name or caption_marker(name) in caption
+    filename = document_filename(message) or ""
+    is_part_file = filename == remote_name or filename.startswith(remote_name + ".part")
+    return is_part_file or caption_marker(name) in caption
 
 
 async def find_backup_message(client, entity, remote_name: str, name: str):
@@ -232,42 +301,140 @@ async def find_backup_message(client, entity, remote_name: str, name: str):
     return found
 
 
+async def find_backup_group(client, entity, remote_name: str, name: str):
+    """Return the newest backup group as an ordered list of Telegram messages.
+
+    A single-file backup (legacy or new one-part upload) returns one message.
+    A multi-part backup returns all parts belonging to the newest gid sorted by
+    part number.
+    """
+    async def scan(**kwargs):
+        found = []
+        async for message in client.iter_messages(entity, **kwargs):
+            if is_backup_message(message, remote_name, name):
+                found.append(message)
+        return found
+
+    messages = await scan(search=CAPTION_TOKEN, limit=300)
+    if not messages:
+        messages = await scan(limit=300)
+    if not messages:
+        return []
+    newest = messages[0]
+    gid = caption_gid(newest)
+    if gid is None:
+        # Legacy single-file backup before multipart support.
+        return [newest]
+    group = [m for m in messages if caption_gid(m) == gid]
+
+    def sort_key(message):
+        meta = caption_part(message)
+        return (meta[0] if meta else message.id, message.id)
+
+    group.sort(key=sort_key)
+    meta = caption_part(newest)
+    if meta:
+        total = meta[1]
+        if len(group) != total:
+            raise RuntimeError(
+                f"incomplete multipart backup gid={gid}: found {len(group)} of {total} parts"
+            )
+    return group
+
+
 # ---------------------------------------------------------------------------
 # Local test-directory backend (CI only)
 # ---------------------------------------------------------------------------
 
+def test_backup_parts(directory: str, remote_name: str) -> list[str]:
+    prefix = os.path.join(directory, remote_name + ".part")
+    if not os.path.isdir(directory):
+        return []
+    return sorted(
+        os.path.join(directory, name)
+        for name in os.listdir(directory)
+        if name.startswith(remote_name + ".part") and ".tmp." not in name
+    )
+
+
 def test_upload(local_path: str, remote_name: str) -> int:
     directory = test_dir()
     os.makedirs(directory, exist_ok=True)
-    destination = os.path.join(directory, remote_name)
-    temp_path = f"{destination}.tmp.{os.getpid()}"
-    shutil.copyfile(local_path, temp_path)
-    os.replace(temp_path, destination)
-    size = os.path.getsize(destination)
-    log(f"uploaded {remote_name} ({size} bytes) to local test dir {directory}")
-    return EXIT_OK
+    size = os.path.getsize(local_path)
+    limit = part_bytes()
+    if size <= limit:
+        destination = os.path.join(directory, remote_name)
+        temp_path = f"{destination}.tmp.{os.getpid()}"
+        shutil.copyfile(local_path, temp_path)
+        os.replace(temp_path, destination)
+        for old_part in test_backup_parts(directory, remote_name):
+            os.remove(old_part)
+        log(f"uploaded {remote_name} ({size} bytes) to local test dir {directory}")
+        return EXIT_OK
+
+    part_paths = split_into_parts(local_path, limit, os.path.join(directory, f".parts-{remote_name}-{os.getpid()}"))
+    total = len(part_paths)
+    written: list[str] = []
+    try:
+        for index, source in enumerate(part_paths, 1):
+            name = part_filename(remote_name, index, total)
+            destination = os.path.join(directory, name)
+            temp_path = f"{destination}.tmp.{os.getpid()}"
+            shutil.copyfile(source, temp_path)
+            os.replace(temp_path, destination)
+            written.append(destination)
+        single = os.path.join(directory, remote_name)
+        if os.path.isfile(single):
+            os.remove(single)
+        keep_set = set(written)
+        for old_part in test_backup_parts(directory, remote_name):
+            if old_part not in keep_set and old_part not in written:
+                os.remove(old_part)
+        log(f"uploaded {remote_name} as {total} parts ({size} bytes) to local test dir {directory}")
+        return EXIT_OK
+    finally:
+        shutil.rmtree(os.path.join(directory, f".parts-{remote_name}-{os.getpid()}"), ignore_errors=True)
 
 
 def test_download(remote_name: str, dest_path: str) -> int:
-    source = os.path.join(test_dir(), remote_name)
-    if not os.path.isfile(source):
-        log(f"no backup {remote_name!r} found in local test dir {test_dir()}")
+    directory = test_dir()
+    if not os.path.isdir(directory):
+        log(f"no backup {remote_name!r} found in local test dir {directory}")
         return EXIT_NOT_FOUND
+    parts = test_backup_parts(directory, remote_name)
+    single = os.path.join(directory, remote_name)
     temp_path = f"{dest_path}.part.{os.getpid()}"
-    shutil.copyfile(source, temp_path)
+    if parts:
+        with open(temp_path, "wb") as out:
+            for part in parts:
+                with open(part, "rb") as src:
+                    shutil.copyfileobj(src, out, length=1024 * 1024)
+        os.replace(temp_path, dest_path)
+        log(f"downloaded {remote_name} ({os.path.getsize(dest_path)} bytes, {len(parts)} parts) from local test dir")
+        return EXIT_OK
+    if not os.path.isfile(single):
+        log(f"no backup {remote_name!r} found in local test dir {directory}")
+        return EXIT_NOT_FOUND
+    shutil.copyfile(single, temp_path)
     os.replace(temp_path, dest_path)
     log(f"downloaded {remote_name} ({os.path.getsize(dest_path)} bytes) from local test dir")
     return EXIT_OK
 
 
 def test_info(remote_name: str) -> int:
-    source = os.path.join(test_dir(), remote_name)
-    if not os.path.isfile(source):
+    directory = test_dir()
+    parts = test_backup_parts(directory, remote_name)
+    single = os.path.join(directory, remote_name)
+    if parts:
+        total = sum(os.path.getsize(p) for p in parts)
+        print(f"chat=local-test-dir archive={remote_name} status=present parts={len(parts)} size={total}")
+        return EXIT_OK
+    if not os.path.isfile(single):
         print(f"chat=local-test-dir archive={remote_name} status=missing")
         return EXIT_NOT_FOUND
     print(
-        f"chat=local-test-dir archive={remote_name} status=present "
-        f"size={os.path.getsize(source)}"
+        f"chat=local-test-dir archive={remote_name} status=present parts=1 "
+        f"size={os.path.getsize(single)}"
     )
     return EXIT_OK
 
@@ -281,53 +448,94 @@ async def _upload_once(local_path: str, remote_name: str) -> int:
 
     name = backup_name()
     chat_value = env("TELEGRAM_CHAT", "me")
-    client = make_client()
+    size = os.path.getsize(local_path)
+    limit = part_bytes()
+    part_dir = f"{local_path}.parts.{os.getpid()}"
+    total = 0
+    sent_ids: list[int] = []
+    client = None
     try:
+        parts = split_into_parts(local_path, limit, part_dir) if size > limit else [local_path]
+        total = len(parts)
+        gid = new_group_id()
+        client = make_client()
         await ensure_authorized(client)
         entity = await resolve_chat(client, chat_value)
         label = entity_label(entity, chat_value)
-        size = os.path.getsize(local_path)
-        log(f"uploading {remote_name} ({size} bytes) to chat {label!r}...")
-        message = await client.send_file(
-            entity,
-            local_path,
-            caption=caption_for(name),
-            force_document=True,
-            attributes=[DocumentAttributeFilename(remote_name)],
-            supports_streaming=True,
-            workers=1,
-        )
-        log(f"uploaded message id {message.id} to chat {label!r}")
-        await delete_old_backups(client, entity, message.id, remote_name, name)
-        return EXIT_OK
+        log(f"uploading {remote_name} ({size} bytes) as {total} part(s) to chat {label!r}...")
+        try:
+            for index, part_path in enumerate(parts, 1):
+                filename = part_filename(remote_name, index, total)
+                part_size = os.path.getsize(part_path)
+                if total > 1:
+                    log(f"uploading part {index}/{total}: {filename} ({part_size} bytes)...")
+                message = await client.send_file(
+                    entity,
+                    part_path,
+                    caption=caption_for(name, gid, index, total),
+                    force_document=True,
+                    attributes=[DocumentAttributeFilename(filename)],
+                    supports_streaming=True,
+                    workers=1,
+                )
+                sent_ids.append(message.id)
+                if total == 1:
+                    log(f"uploaded message id {message.id} to chat {label!r}")
+                else:
+                    log(f"uploaded part {index}/{total} as message id {message.id}")
+            await delete_old_backups(client, entity, gid, remote_name, name)
+            return EXIT_OK
+        except Exception:
+            if sent_ids:
+                try:
+                    for start in range(0, len(sent_ids), 100):
+                        await client.delete_messages(entity, sent_ids[start:start + 100])
+                    log(f"cleaned up {len(sent_ids)} incomplete new backup part(s)")
+                except Exception as cleanup_exc:
+                    log(f"warning: could not clean up incomplete backup parts: {cleanup_exc}")
+            raise
     finally:
-        await client.disconnect()
+        if client is not None:
+            await client.disconnect()
+        if total > 1:
+            shutil.rmtree(part_dir, ignore_errors=True)
 
 
-async def delete_old_backups(client, entity, keep_id: int, remote_name: str, name: str) -> None:
-    stale = []
+def _group_id_for(message) -> str:
+    return caption_gid(message) or f"legacy-{message.id}"
+
+
+async def delete_old_backups(client, entity, current_gid: str, remote_name: str, name: str) -> None:
+    stale_ids: list[int] = []
 
     async def collect(**kwargs):
-        found = []
+        groups: dict[str, list[int]] = {}
+        order: list[str] = []
         async for message in client.iter_messages(entity, **kwargs):
-            if message.id == keep_id:
+            if not is_backup_message(message, remote_name, name):
                 continue
-            if is_backup_message(message, remote_name, name):
-                found.append(message.id)
-        return found
+            gid = _group_id_for(message)
+            if gid not in groups:
+                groups[gid] = []
+                order.append(gid)
+            groups[gid].append(message.id)
+        return groups, order
 
     keep = backup_keep()
     try:
-        stale = await collect(search=CAPTION_TOKEN, limit=100)
-        if not stale:
-            stale = await collect(limit=300)
-        # Messages arrive newest-first; retain the newest (keep - 1) older copies.
-        drop = stale[max(0, keep - 1):]
-        if not drop:
+        groups, order = await collect(search=CAPTION_TOKEN, limit=300)
+        if not groups:
+            groups, order = await collect(limit=300)
+        # Messages arrive newest-first, so `order` lists newest backup groups first.
+        older_groups = [gid for gid in order if gid != current_gid]
+        drop_groups = older_groups[max(0, keep - 1):]
+        for gid in drop_groups:
+            stale_ids.extend(groups.get(gid, []))
+        if not stale_ids:
             return
-        for start in range(0, len(drop), 100):
-            await client.delete_messages(entity, drop[start:start + 100])
-        log(f"removed {len(drop)} older backup message(s) for {name!r} (keeping latest {keep})")
+        for start in range(0, len(stale_ids), 100):
+            await client.delete_messages(entity, stale_ids[start:start + 100])
+        log(f"removed {len(stale_ids)} old backup message(s) from {len(drop_groups)} group(s) for {name!r} (keeping latest {keep})")
     except Exception as exc:  # cleanup failure must not fail the backup
         log(f"warning: could not remove old backup messages: {type(exc).__name__}: {exc}")
 
@@ -361,29 +569,43 @@ async def _download_once(remote_name: str, dest_path: str) -> int:
         await ensure_authorized(client)
         entity = await resolve_chat(client, chat_value)
         label = entity_label(entity, chat_value)
-        message = await find_backup_message(client, entity, remote_name, name)
-        if message is None:
+        group = await find_backup_group(client, entity, remote_name, name)
+        if not group:
             log(f"no backup named {remote_name!r} found in chat {label!r}")
             return EXIT_NOT_FOUND
-        # Re-fetch so the file reference is fresh before downloading.
-        fresh = await client.get_messages(entity, ids=message.id)
-        if fresh is not None and getattr(fresh, "media", None) is not None:
-            message = fresh
-        expected = getattr(getattr(message, "document", None), "size", None)
-        log(f"downloading message id {message.id} from chat {label!r}...")
+        total_parts = len(group)
+        log(f"downloading backup '{remote_name}' from chat {label!r} ({total_parts} part(s))...")
         temp_path = f"{dest_path}.part"
         if os.path.exists(temp_path):
             os.remove(temp_path)
-        received = 0
-        with open(temp_path, "wb") as handle:
-            async for chunk in client.iter_download(message.media, request_size=1024 * 1024):
-                handle.write(chunk)
-                received += len(chunk)
-        if expected is not None and received != expected:
-            os.remove(temp_path)
-            raise RuntimeError(f"size mismatch: expected {expected} bytes, received {received}")
-        os.replace(temp_path, dest_path)
-        log(f"downloaded {remote_name} ({received} bytes) to {dest_path}")
+        received_total = 0
+        try:
+            with open(temp_path, "wb") as handle:
+                for index, message in enumerate(group, 1):
+                    # Re-fetch so the file reference is fresh before downloading.
+                    fresh = await client.get_messages(entity, ids=message.id)
+                    if fresh is not None and getattr(fresh, "media", None) is not None:
+                        message = fresh
+                    expected = getattr(getattr(message, "document", None), "size", None)
+                    log(f"downloading part {index}/{total_parts} (message id {message.id})...")
+                    received = 0
+                    async for chunk in client.iter_download(message.media, request_size=1024 * 1024):
+                        handle.write(chunk)
+                        received += len(chunk)
+                    if expected is not None and received != expected:
+                        raise RuntimeError(
+                            f"part {index}/{total_parts} size mismatch: expected {expected} bytes, received {received}"
+                        )
+                    received_total += received
+            os.replace(temp_path, dest_path)
+        except Exception:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            raise
+        log(f"downloaded {remote_name} ({received_total} bytes, {total_parts} part(s)) to {dest_path}")
         return EXIT_OK
     finally:
         await client.disconnect()
@@ -423,15 +645,18 @@ async def _info_once(remote_name: str) -> int:
             marked_id = tl_utils.get_peer_id(entity)
         except Exception:
             marked_id = getattr(entity, "id", None)
-        message = await find_backup_message(client, entity, remote_name, name)
-        if message is None:
+        group = await find_backup_group(client, entity, remote_name, name)
+        if not group:
             print(f"chat={entity_label(entity, chat_value)} id={marked_id} archive={remote_name} status=missing")
             return EXIT_NOT_FOUND
-        doc = getattr(message, "document", None)
+        total_size = sum(
+            int(getattr(getattr(m, "document", None), "size", 0) or 0) for m in group
+        )
+        newest = group[-1]
         print(
             f"chat={entity_label(entity, chat_value)} id={marked_id} archive={remote_name} "
-            f"status=present message_id={message.id} size={getattr(doc, 'size', '?')} "
-            f"date={getattr(message, 'date', '?')}"
+            f"status=present parts={len(group)} size={total_size} "
+            f"message_id={newest.id} date={getattr(newest, 'date', '?')}"
         )
         return EXIT_OK
     finally:

@@ -16,6 +16,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Free disk space for the full Kali image
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/local/share/powershell /usr/share/swift \
+            /usr/lib/jvm /usr/local/lib/node_modules /opt/google/chrome 2>/dev/null || true
+          docker system prune -af || true
+          df -h /
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -26,16 +34,17 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v4.2.0 - KasmVNC web desktop, cookie login, WebSocket probe, clipboard config, clean units, Node.js 26 + Python 3.15, Telegram round-trip)"
+      - name: "Run CI Smoke Tests (v5.0.0-kali - latest Kali Rolling + original XFCE + kali-linux-default tools, KasmVNC, multipart Telegram backup, legacy Ubuntu migration)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-telegram
 
           docker run -d --name ci-test \
-            --memory=512m --cpus=1 \
+            --memory=2048m --cpus=2 \
             -v /tmp/ci-telegram:/mnt/telegram \
             -e VNC_PASSWORD=citestpass \
             -e BACKUP_NAME=ci-test \
+            -e BACKUP_PART_BYTES=33554432 \
             -e TELEGRAM_TEST_DIR=/mnt/telegram \
             -e TELEGRAM_API_ID=123456 \
             -e TELEGRAM_API_HASH=ci_dummy_api_hash_secret \
@@ -46,7 +55,7 @@ jobs:
             test-ubuntu-novnc:ci
 
           trap '
-            for c in ci-test ci-test-restore; do
+            for c in ci-test ci-test-restore ci-test-legacy; do
               if docker inspect "$c" >/dev/null 2>&1; then
                 echo "=== CONTAINER LOGS ($c) ==="; docker logs "$c" || true
                 echo "=== PS ($c) ==="; docker exec "$c" ps aux || true
@@ -57,14 +66,14 @@ jobs:
             done
           ' EXIT
 
-          echo "Waiting for KasmVNC login page via Nginx Gateway..."
-          for i in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:6080/login | grep -q "Ubuntu Cloud Desktop"; then
-              echo "KasmVNC login page ready on attempt $i"
+          echo "Waiting for Kali login page via Nginx Gateway..."
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:6080/login | grep -q "Kali Linux Cloud Desktop"; then
+              echo "Kali login page ready on attempt $i"
               break
             fi
-            if [ "$i" -eq 60 ]; then
-              echo "Timed out waiting for KasmVNC login page"
+            if [ "$i" -eq 90 ]; then
+              echo "Timed out waiting for Kali login page"
               exit 1
             fi
             sleep 1
@@ -109,42 +118,46 @@ jobs:
           printf '%s\n' "$WS_UNAUTH_HDR" | head -1 | tr -d '\r' | grep -qv " 101 "
           echo "KasmVNC cookie login, assets and WebSocket OK"
 
-          echo "Checking latest runtimes (Node.js LTS + Python)..."
+          echo "Checking latest runtimes (Node.js LTS + Kali Python)..."
           docker exec ci-test node --version | grep -q '^v26\.15\.1$'
           docker exec ci-test npm --version >/dev/null
           docker exec ci-test node -e 'console.log(process.version)'
-          docker exec ci-test python3 --version | grep -q 'Python 3\.15'
-          docker exec ci-test python --version | grep -q 'Python 3\.15'
-          docker exec ci-test python3 -m pip --version | grep -q 'python 3\.15'
+          docker exec ci-test python3 --version | grep -q '^Python 3\.'
+          docker exec ci-test python3 -m pip --version | grep -q 'python 3\.'
           docker exec ci-test python3 -c "import telethon; print(telethon.__version__)"
-          docker exec ci-test /usr/bin/python3 --version | grep -q 'Python 3\.12'
-          docker exec ci-test /usr/bin/python3 -c "import telethon, cryptg"
+          docker exec ci-test python3 -c "import cryptg"
           docker exec ci-test bash -c 'python3 -m venv /tmp/ci-venv && /tmp/ci-venv/bin/python -m pip --version >/dev/null && rm -rf /tmp/ci-venv'
 
-          echo "Checking modern Openbox theme, wallpaper, icons and config migration..."
+          echo "Checking Kali Rolling XFCE desktop, original themes and default toolset..."
           docker exec ci-test bash -c '
             set -e
-            test -f /usr/share/themes/Novnc-Dark/openbox-3/themerc
-            ls /usr/share/themes/Novnc-Dark/openbox-3/*.xbm >/dev/null
-            test -s /system-init/config/wallpaper/novnc-dark.png
-            test -d /usr/share/icons/breeze-dark
-            fc-list | grep -qi "Inter"
-            python3 -c "import xml.etree.ElementTree as ET; ET.parse(\"/root/.config/openbox/rc.xml\"); ET.parse(\"/root/.config/openbox/menu.xml\")"
-            grep -q "Novnc-Dark" /root/.config/openbox/rc.xml
-            grep -q "breeze-dark" /root/.config/gtk-3.0/settings.ini
-            grep -q "novnc-dark.png" /root/.config/pcmanfm/LXDE/desktop-items-0.conf
-            grep -q "Inter" /root/.config/tint2/tint2rc
-            grep -q "scrot" /root/.config/openbox/rc.xml
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.2.0" ]
+            grep -q "^ID=kali" /etc/os-release
+            dpkg -s kali-desktop-xfce >/dev/null
+            dpkg -s kali-linux-default >/dev/null
+            dpkg -s kali-themes-common >/dev/null
+            dpkg -s kali-wallpapers-2026 >/dev/null
+            command -v startxfce4 >/dev/null
+            command -v xfce4-session >/dev/null
+            command -v xfwm4 >/dev/null
+            command -v xfce4-panel >/dev/null
+            command -v xfdesktop >/dev/null
+            command -v thunar >/dev/null
+            command -v qterminal >/dev/null
+            command -v kali-tweaks >/dev/null
+            command -v nmap >/dev/null
+            command -v msfconsole >/dev/null
+            command -v sqlmap >/dev/null
+            command -v hydra >/dev/null
+            command -v searchsploit >/dev/null
+            test -d /usr/share/kali-menu
+            ls /usr/share/backgrounds | grep -qi kali
             backup-status | grep -q "Backups kept"
-            test -f /root/.config/lxterminal/lxterminal.conf
-            test -f /root/.config/gtk-4.0/settings.ini
             test -x /usr/bin/kasmvncserver
             test -f /system-init/config/kasmvnc/kasmvnc.yaml
             test -f /system-init/config/auth/login.html
             test -f /system-init/scripts/desktop-probe.py
             test ! -e /system-init/novnc
-            [ "$(cat /system-init/.image_version)" = "v4.2.0" ]
+            [ "$(cat /system-init/.image_version)" = "v5.0.0-kali" ]
           '
 
           echo "Checking simulated systemd suite..."
@@ -160,7 +173,8 @@ jobs:
           docker exec ci-test sys-status >/dev/null
           SYS_STATUS_OUT=$(docker exec ci-test sys-status)
           echo "$SYS_STATUS_OUT" | grep -q "Telegram Backup"
-          echo "$SYS_STATUS_OUT" | grep -q "v4.2"
+          echo "$SYS_STATUS_OUT" | grep -q "v5.0.0-kali"
+          echo "$SYS_STATUS_OUT" | grep -q "Kali"
           echo "$SYS_STATUS_OUT" | grep -q "Node.js"
           docker exec ci-test python3 -c "import telethon, cryptg"
           if docker exec ci-test sh -c "command -v rclone" >/dev/null 2>&1; then
@@ -226,12 +240,26 @@ jobs:
           echo "$PROBE_OUT" | grep -q '"unauth_ws_blocked": true'
           docker exec ci-test bash -c '
             set -e
-            DISPLAY=:1 xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null
+            for i in $(seq 1 45); do
+              if DISPLAY=:1 xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 \
+                && pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null \
+                && pgrep -x xfdesktop >/dev/null && pgrep -x xfce4-session >/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            DISPLAY=:1 xprop -root _NET_SUPPORTING_WM_CHECK | grep -qi "window id"
+            pgrep -x xfwm4 >/dev/null
+            pgrep -x xfce4-panel >/dev/null
+            pgrep -x xfdesktop >/dev/null
+            pgrep -x xfce4-session >/dev/null
+            pgrep -f xfsettingsd >/dev/null
             DISPLAY=:1 scrot /tmp/ci-kasm.png
             [ -s /tmp/ci-kasm.png ]
             rm -f /tmp/ci-kasm.png
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.0-kali" ]
           '
-          echo "KasmVNC desktop rendering verified"
+          echo "Kali XFCE desktop rendering verified"
 
           echo "Checking busctl, loginctl, and systemctl --user lifecycle..."
           docker exec ci-test bash -c '
@@ -370,36 +398,40 @@ jobs:
           CODE_REMOVED=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/demo/)
           [ "$CODE_REMOVED" = "404" ]
 
-          echo "Checking desktop icons, pcmanfm --desktop, autocutsel, and rofi..."
+          echo "Checking original Kali XFCE session, clipboard helpers and tools..."
           docker exec ci-test bash -c '
-            pgrep -f "pcmanfm --desktop" >/dev/null
-            pgrep -f "tint2" >/dev/null
-            pgrep -f "openbox" >/dev/null
-            pgrep -f "autocutsel" >/dev/null
-            command -v rofi >/dev/null
-            test -x /root/Desktop/terminal.desktop
-            test -x /root/Desktop/port-router.desktop
-            test -x /root/Desktop/backup-now.desktop
+            set -e
+            pgrep -x xfwm4 >/dev/null
+            pgrep -x xfce4-session >/dev/null
+            pgrep -x xfce4-panel >/dev/null
+            pgrep -x xfdesktop >/dev/null
+            pgrep -f xfsettingsd >/dev/null
+            pgrep -f autocutsel >/dev/null
+            command -v thunar >/dev/null
+            command -v qterminal >/dev/null
+            command -v nmap >/dev/null
+            command -v msfconsole >/dev/null
+            command -v sqlmap >/dev/null
           '
 
           echo "Checking cgroup resource isolation..."
           MEM_KB=$(docker exec -e LD_PRELOAD=/system-init/lib/libcgroup_proc.so ci-test awk '/MemTotal:/ {print $2}' /proc/meminfo)
           CPUS=$(docker exec -e LD_PRELOAD=/system-init/lib/libcgroup_proc.so ci-test nproc)
           echo "Isolated MemTotal=${MEM_KB} kB, CPUs=${CPUS}"
-          [ "$MEM_KB" -le 550000 ]
-          [ "$CPUS" -eq 1 ]
+          [ "$MEM_KB" -le 2100000 ]
+          [ "$CPUS" -eq 2 ]
 
-          echo "Checking secret isolation inside Openbox session..."
-          OPENBOX_ENV=$(docker exec ci-test bash -c 'pid=$(pgrep -f openbox | head -n1); tr "\0" "\n" < /proc/$pid/environ')
-          if echo "$OPENBOX_ENV" | grep -qE '^(VNC_PASSWORD|TELEGRAM_API_ID|TELEGRAM_API_HASH|TELEGRAM_SESSION|TELEGRAM_CHAT|TELEGRAM_TEST_DIR|BACKUP_NAME|BACKUP_INTERVAL|BACKUP_KEEP|TAILSCALE_API_KEY|TAILSCALE_AUTHKEY)='; then
-            echo "ERROR: Secret leaked into Openbox environment!"
+          echo "Checking secret isolation inside XFCE session..."
+          XFCE_ENV=$(docker exec ci-test bash -c 'pid=$(pgrep -x xfwm4 | head -n1); tr "\0" "\n" < /proc/$pid/environ')
+          if echo "$XFCE_ENV" | grep -qE '^(VNC_PASSWORD|TELEGRAM_API_ID|TELEGRAM_API_HASH|TELEGRAM_SESSION|TELEGRAM_CHAT|TELEGRAM_TEST_DIR|BACKUP_NAME|BACKUP_INTERVAL|BACKUP_KEEP|TAILSCALE_API_KEY|TAILSCALE_AUTHKEY)='; then
+            echo "ERROR: Secret leaked into XFCE environment!"
             exit 1
           fi
 
           echo "Checking unlocked gnome-keyring Secret Service..."
           docker exec ci-test bash -c '
             set -e
-            pid=$(pgrep -f openbox | head -n1)
+            pid=$(pgrep -x xfwm4 | head -n1)
             DBUS_ADDR=$(tr "\0" "\n" < /proc/$pid/environ | grep "^DBUS_SESSION_BUS_ADDRESS=" | cut -d= -f2-)
             [ -n "$DBUS_ADDR" ]
             printf "ci_secret_ok" | DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" secret-tool store --label="CI Test" service ci-test user root
@@ -413,37 +445,45 @@ jobs:
             docker exec ci-test bash -c "[ -d '$d' ] && [ ! -L '$d' ] && [ \"\$(realpath '$d')\" = '$d' ]"
           done
 
-          echo "Checking backup-now and archive contents..."
+          echo "Checking backup-now and multipart archive contents..."
+          rm -f /tmp/ci-telegram/ci-test.tar.zst /tmp/ci-telegram/ci-test.tar.zst.part*
           docker exec ci-test bash -c 'echo "ci_persist_ok" > /root/ci_ok.txt && backup-now'
-          test -f /tmp/ci-telegram/ci-test.tar.zst
-          tar -I zstd -tf /tmp/ci-telegram/ci-test.tar.zst ./.image_version
-          tar -I zstd -tf /tmp/ci-telegram/ci-test.tar.zst ./root/ci_ok.txt
-          if tar -I zstd -tf /tmp/ci-telegram/ci-test.tar.zst ./etc/resolv.conf >/dev/null 2>&1; then
+          PART_FILES=(/tmp/ci-telegram/ci-test.tar.zst.part*)
+          [ -e "${PART_FILES[0]}" ]
+          PART_COUNT="${#PART_FILES[@]}"
+          echo "multipart backup parts: $PART_COUNT"
+          [ "$PART_COUNT" -ge 2 ]
+          cat "${PART_FILES[@]}" > /tmp/ci-verify-backup.tar.zst
+          tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./.image_version
+          tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./root/ci_ok.txt
+          if tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./etc/resolv.conf >/dev/null 2>&1; then
             echo "ERROR: ./etc/resolv.conf should not be in archive!"
             exit 1
           fi
+          rm -f /tmp/ci-verify-backup.tar.zst
           BACKUP_STATUS_OUT=$(docker exec ci-test backup-status)
           echo "$BACKUP_STATUS_OUT" | grep -q 'ci-test.tar.zst'
 
-          echo "Running Restore Round-Trip Smoke Test (ci-test-restore)..."
+          echo "Running Multipart Restore Round-Trip Smoke Test (ci-test-restore)..."
           docker rm -f ci-test
           docker run -d --name ci-test-restore \
-            --memory=512m --cpus=1 \
+            --memory=2048m --cpus=2 \
             -v /tmp/ci-telegram:/mnt/telegram \
             -e VNC_PASSWORD=citestpass \
             -e BACKUP_NAME=ci-test \
+            -e BACKUP_PART_BYTES=33554432 \
             -e TELEGRAM_TEST_DIR=/mnt/telegram \
             -e ISOLATE_RESOURCES=true \
             -p 6080:6080 \
             test-ubuntu-novnc:ci
 
-          for i in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:6080/login | grep -q "Ubuntu Cloud Desktop"; then
-              echo "Restored KasmVNC login page ready on attempt $i"
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:6080/login | grep -q "Kali Linux Cloud Desktop"; then
+              echo "Restored Kali login page ready on attempt $i"
               break
             fi
-            if [ "$i" -eq 60 ]; then
-              echo "Timed out waiting for restored KasmVNC login page"
+            if [ "$i" -eq 90 ]; then
+              echo "Timed out waiting for restored Kali login page"
               exit 1
             fi
             sleep 1
@@ -452,15 +492,22 @@ jobs:
           RESTORED_VAL=$(docker exec ci-test-restore cat /root/ci_ok.txt)
           [ "$RESTORED_VAL" = "ci_persist_ok" ]
 
-          echo "Checking restored container runtimes and UI config..."
+          echo "Checking restored container runtimes and Kali XFCE config..."
           docker exec ci-test-restore node --version | grep -q '^v26\.15\.1$'
-          docker exec ci-test-restore python3 --version | grep -q 'Python 3\.15'
+          docker exec ci-test-restore python3 --version | grep -q '^Python 3\.'
           docker exec ci-test-restore bash -c '
             set -e
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.2.0" ]
-            grep -q "Novnc-Dark" /root/.config/openbox/rc.xml
-            test -s /system-init/config/wallpaper/novnc-dark.png
+            for i in $(seq 1 45); do
+              if pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null; then break; fi
+              sleep 1
+            done
+            pgrep -x xfwm4 >/dev/null
+            pgrep -x xfce4-panel >/dev/null
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.0-kali" ]
+            grep -q "^ID=kali" /etc/os-release
             test -x /usr/bin/kasmvncserver
+            command -v nmap >/dev/null
+            command -v msfconsole >/dev/null
           '
 
           for d in /root /usr /home /opt /var/lib/apt /var/lib/dpkg /var/lib/tailscale; do
@@ -490,7 +537,61 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v4.2.0 CI smoke tests passed!"
+          echo "Checking legacy Ubuntu v4.x snapshot migration to Kali..."
+          rm -rf /tmp/ci-legacy-src
+          mkdir -p /tmp/ci-legacy-src/usr/bin /tmp/ci-legacy-src/etc /tmp/ci-legacy-src/root /tmp/ci-legacy-src/var/lib/tailscale
+          echo "v4.2.0" > /tmp/ci-legacy-src/.image_version
+          printf '#!/bin/sh\nexit 1\n' > /tmp/ci-legacy-src/usr/bin/Xvnc
+          chmod +x /tmp/ci-legacy-src/usr/bin/Xvnc
+          echo "legacy_ubuntu_etc" > /tmp/ci-legacy-src/etc/legacy-ubuntu-marker
+          echo "legacy_user_ok" > /tmp/ci-legacy-src/root/legacy_ok.txt
+          echo "legacy-tailscale-state" > /tmp/ci-legacy-src/var/lib/tailscale/tailscaled.state
+          tar -I 'zstd -3' -cf /tmp/ci-telegram/legacy-test.tar.zst -C /tmp/ci-legacy-src .
+          docker rm -f ci-test-restore
+          docker run -d --name ci-test-legacy \
+            --memory=2048m --cpus=2 \
+            -v /tmp/ci-telegram:/mnt/telegram \
+            -e VNC_PASSWORD=citestpass \
+            -e BACKUP_NAME=legacy-test \
+            -e BACKUP_PART_BYTES=33554432 \
+            -e TELEGRAM_TEST_DIR=/mnt/telegram \
+            -e ISOLATE_RESOURCES=true \
+            -p 6080:6080 \
+            test-ubuntu-novnc:ci
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:6080/login | grep -q "Kali Linux Cloud Desktop"; then
+              break
+            fi
+            if [ "$i" -eq 90 ]; then
+              echo "Timed out waiting for legacy migration container"
+              exit 1
+            fi
+            sleep 1
+          done
+          [ "$(docker exec ci-test-legacy cat /root/legacy_ok.txt)" = "legacy_user_ok" ]
+          docker exec ci-test-legacy test ! -e /etc/legacy-ubuntu-marker
+          [ "$(docker exec ci-test-legacy readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
+          [ "$(docker exec ci-test-legacy cat /var/lib/tailscale/tailscaled.state)" = "legacy-tailscale-state" ]
+          docker exec ci-test-legacy bash -c '
+            set -e
+            for i in $(seq 1 45); do
+              if pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null; then break; fi
+              sleep 1
+            done
+            pgrep -x xfwm4 >/dev/null
+            pgrep -x xfce4-panel >/dev/null
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.0-kali" ]
+            command -v nmap >/dev/null
+            command -v msfconsole >/dev/null
+          '
+          LEGACY_PROBE=$(docker exec ci-test-legacy /usr/bin/python3 /system-init/scripts/desktop-probe.py \
+            --base-url http://127.0.0.1:6080/ \
+            --password citestpass --bad-attempts 2)
+          echo "$LEGACY_PROBE"
+          echo "$LEGACY_PROBE" | grep -q '"ok": true'
+          echo "Legacy Ubuntu -> Kali migration OK"
+
+          echo "All v5.0.0-kali CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

@@ -8,64 +8,48 @@ export DISPLAY="${DISPLAY:-:1}"
 export HOME=/root
 export USER=root
 export XDG_RUNTIME_DIR=/tmp/runtime-root
-export GTK_THEME=Adwaita:dark
-export XDG_CURRENT_DESKTOP=Openbox
-export XDG_SESSION_DESKTOP=openbox
-export DESKTOP_SESSION=openbox
-mkdir -p "$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_RUNTIME_DIR" /root/.config /root/.cache /root/Desktop
 chmod 700 "$XDG_RUNTIME_DIR"
+
+# Original Kali Linux XFCE session
+export XDG_CURRENT_DESKTOP=XFCE
+export XDG_SESSION_DESKTOP=xfce
+export DESKTOP_SESSION=xfce
+export XDG_SESSION_TYPE=x11
+unset GTK_THEME || true
 
 if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
   export LD_PRELOAD=/system-init/lib/libcgroup_proc.so
 fi
 
-# ---------------------------------------------------------------------------
-# Managed desktop configuration (versioned migration on image upgrades)
-# ---------------------------------------------------------------------------
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.2.0')"
+# First Kali boot (or upgrade from pre-Kali images): remove managed overrides
+# from the old Openbox/Adwaita set so Kali XFCE's original theme, panel, menu
+# and wallpaper defaults apply. User files in /root are left intact.
 UI_STAMP="/root/.config/.novnc-ui-version"
-# Desktop config schema version; keep independent from image version so image-only
-# releases do not unnecessarily reseed managed user configs.
-UI_VERSION="v4.2.0"
-
-seed_config() {
-  mkdir -p "$(dirname "$2")"
-  cp -af "$1" "$2"
-}
-
-if [ ! -f "$UI_STAMP" ] || [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$UI_VERSION" ]; then
-  seed_config /system-init/config/openbox/menu.xml      /root/.config/openbox/menu.xml
-  seed_config /system-init/config/openbox/rc.xml        /root/.config/openbox/rc.xml
-  seed_config /system-init/config/tint2/tint2rc         /root/.config/tint2/tint2rc
-  seed_config /system-init/config/pcmanfm/desktop-items-0.conf /root/.config/pcmanfm/LXDE/desktop-items-0.conf
-  seed_config /system-init/config/libfm/libfm.conf      /root/.config/libfm/libfm.conf
-  seed_config /system-init/config/gtk/settings.ini      /root/.config/gtk-3.0/settings.ini
-  seed_config /system-init/config/gtk/settings.ini      /root/.config/gtk-4.0/settings.ini
-  seed_config /system-init/config/gtk/gtkrc-2.0         /root/.gtkrc-2.0
-  seed_config /system-init/config/rofi/config.rasi      /root/.config/rofi/config.rasi
-  seed_config /system-init/config/lxterminal/lxterminal.conf /root/.config/lxterminal/lxterminal.conf
+UI_VERSION="v5.0.0-kali"
+if [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$UI_VERSION" ]; then
+  rm -rf /root/.config/openbox /root/.config/tint2 /root/.config/pcmanfm \
+         /root/.config/libfm /root/.config/rofi /root/.config/lxterminal
+  rm -f /root/.config/gtk-3.0/settings.ini /root/.config/gtk-4.0/settings.ini /root/.gtkrc-2.0
   printf '%s\n' "$UI_VERSION" > "$UI_STAMP"
   chmod 644 "$UI_STAMP"
 fi
 
-# Always refresh desktop launchers from the image
-mkdir -p /root/Desktop
-for f in /system-init/config/desktop/*.desktop; do
-  cp -af "$f" /root/Desktop/
-done
-chmod +x /root/Desktop/*.desktop
-
 # Keyboard layout: English (US) + Arabic (Alt+Shift toggle)
 setxkbmap -layout "us,ara" -option "grp:alt_shift_toggle" || true
 
-# Two-way clipboard sync between VNC client and X11
+# Two-way clipboard sync between KasmVNC and X11 selections
 autocutsel -fork || true
 autocutsel -selection PRIMARY -fork || true
 
-# Fallback root background until pcmanfm paints the wallpaper
-xsetroot -solid "#11111b" || true
+# Fallback root background until xfdesktop paints the Kali wallpaper
+xsetroot -solid "#0b0b12" || true
 
-# Seed unlocked default keyring for libsecret / Electron / Tauri apps
+# Standard user directories so XFCE/Thunar dialogs have sane defaults
+mkdir -p /root/Desktop /root/Downloads /root/Templates /root/Public \
+         /root/Documents /root/Music /root/Pictures /root/Videos 2>/dev/null || true
+
+# Seed an unlocked default keyring for libsecret / Electron / Tauri apps
 mkdir -p /root/.local/share/keyrings
 if [ ! -f /root/.local/share/keyrings/default ]; then
   printf 'Default_keyring' > /root/.local/share/keyrings/default
@@ -81,51 +65,12 @@ EOF
   chmod 600 /root/.local/share/keyrings/default /root/.local/share/keyrings/Default_keyring.keyring
 fi
 
-# Launch the session: unlocked keyring -> Openbox -> desktop shell (auto-respawning)
-: > /var/log/desktop-shell.log 2>/dev/null || true
+# Launch the Kali XFCE desktop session (with unlocked keyring)
 exec dbus-launch --exit-with-session bash -c '
+  export NO_AT_BRIDGE=1
+  unset GTK_MODULES || true
   eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true
   printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true
   export GNOME_KEYRING_CONTROL
-  # No accessibility bus runs in this lightweight session; suppress GTK AT-SPI warnings.
-  export NO_AT_BRIDGE=1
-  unset GTK_MODULES
-
-  openbox --sm-disable &
-  OB_PID=$!
-
-  # Wait until Openbox owns the display before starting desktop helpers
-  if command -v xprop >/dev/null 2>&1; then
-    for _ in $(seq 1 50); do
-      kill -0 "$OB_PID" 2>/dev/null || break
-      if xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1; then
-        break
-      fi
-      sleep 0.1
-    done
-  else
-    sleep 0.3
-  fi
-
-  (
-    while kill -0 "$OB_PID" 2>/dev/null; do
-      pcmanfm --desktop --profile LXDE >> /var/log/desktop-shell.log 2>&1 &
-      child=$!
-      wait "$child" 2>/dev/null || true
-      kill -0 "$OB_PID" 2>/dev/null || break
-      sleep 1
-    done
-  ) &
-
-  (
-    while kill -0 "$OB_PID" 2>/dev/null; do
-      tint2 >> /var/log/desktop-shell.log 2>&1 &
-      child=$!
-      wait "$child" 2>/dev/null || true
-      kill -0 "$OB_PID" 2>/dev/null || break
-      sleep 1
-    done
-  ) &
-
-  wait "$OB_PID"
+  exec startxfce4
 '
