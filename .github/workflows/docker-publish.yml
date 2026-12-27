@@ -200,6 +200,17 @@ jobs:
           docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/novnc.service
           docker exec ci-test test ! -e /etc/systemd/system/xvnc.service
           docker exec ci-test test ! -e /etc/systemd/system/novnc.service
+          echo "Checking upgrade resilience: stale TigerVNC /usr/bin/Xvnc is repaired..."
+          docker exec ci-test bash -c '
+            set -e
+            [ "$(readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
+            [ "$(readlink -f /usr/bin/vncpasswd)" = "/usr/bin/kasmvncpasswd" ]
+            printf "#!/bin/sh\nexit 1\n" > /usr/bin/Xvnc
+            chmod +x /usr/bin/Xvnc
+            /system-init/scripts/fix-desktop-runtime.sh
+            [ "$(readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
+            [ "$(readlink -f /usr/bin/vncpasswd)" = "/usr/bin/kasmvncpasswd" ]
+          '
 
           echo "Checking end-to-end KasmVNC login -> asset -> WebSocket probe..."
           PROBE_OUT=$(docker exec ci-test /usr/bin/python3 /system-init/scripts/desktop-probe.py \

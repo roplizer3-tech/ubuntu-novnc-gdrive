@@ -11,6 +11,9 @@ if [ -f /run/secrets/runtime.env ]; then
   set +a
 fi
 
+# Repair stale TigerVNC binaries/units restored from pre-v4.2 snapshots.
+/system-init/scripts/fix-desktop-runtime.sh
+
 VNC_RESOLUTION="${VNC_RESOLUTION:-1280x720}"
 VNC_FPS="${VNC_FPS:-30}"
 case "$VNC_RESOLUTION" in
@@ -31,7 +34,7 @@ if [ "$VNC_FPS" -gt 60 ]; then VNC_FPS=60; fi
 export HOME=/root
 mkdir -p /root/.vnc /tmp/.X11-unix
 chmod 1777 /tmp/.X11-unix
-rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.vnc/*.pid 2>/dev/null || true
+rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.vnc/*.pid /root/.vnc/passwd 2>/dev/null || true
 
 # Managed KasmVNC config and session startup script (refreshed every boot).
 sed -e "s|__VNC_WIDTH__|${W}|g" \

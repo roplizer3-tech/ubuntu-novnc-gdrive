@@ -232,6 +232,7 @@ COPY tools/telegram-login.py /system-init/scripts/telegram-login.py
 COPY tools/desktop_probe.py /system-init/scripts/desktop-probe.py
 COPY scripts/xstartup /system-init/scripts/xstartup
 COPY scripts/start-kasmvnc.sh /system-init/scripts/start-kasmvnc.sh
+COPY scripts/fix-desktop-runtime.sh /system-init/scripts/fix-desktop-runtime.sh
 COPY scripts/desktop_auth.py /system-init/scripts/desktop_auth.py
 COPY scripts/start-desktop-auth.sh /system-init/scripts/start-desktop-auth.sh
 COPY scripts/start-gateway-nginx.sh /system-init/scripts/start-gateway-nginx.sh

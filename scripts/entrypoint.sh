@@ -292,17 +292,9 @@ else
 fi
 
 mkdir -p /etc/systemd/system/multi-user.target.wants
-# The distro nginx.service (enabled by the apt package or restored from an old
-# snapshot) conflicts with gateway-nginx.service on port 6080 and logs bind
-# errors on every boot. The gateway unit exclusively owns nginx. e2scrub_reap
-# is a host ext4 maintenance unit that has no purpose in the container.
-rm -f /etc/systemd/system/multi-user.target.wants/nginx.service
-rm -f /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service
-# Drop legacy TigerVNC/noVNC units restored from older snapshots (v4.2+ uses
-# kasmvnc.service + desktop-auth.service instead).
-rm -f /etc/systemd/system/xvnc.service /etc/systemd/system/novnc.service \
-      /etc/systemd/system/multi-user.target.wants/xvnc.service \
-      /etc/systemd/system/multi-user.target.wants/novnc.service
+# Repair stale TigerVNC binaries and legacy/conflicting units restored from
+# older snapshots (distro nginx/e2scrub, xvnc/novnc -> kasmvnc/desktop-auth).
+/system-init/scripts/fix-desktop-runtime.sh
 for unit in /system-init/units/*.service; do
   base="$(basename "$unit")"
   # Core units are managed by the image; always refresh them on boot.
