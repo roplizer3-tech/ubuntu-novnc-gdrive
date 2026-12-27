@@ -88,7 +88,7 @@ echo "[entrypoint] Checking Telegram restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1.1')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
@@ -278,6 +278,12 @@ else
 fi
 
 mkdir -p /etc/systemd/system/multi-user.target.wants
+# The distro nginx.service (enabled by the apt package or restored from an old
+# snapshot) conflicts with gateway-nginx.service on port 6080 and logs bind
+# errors on every boot. The gateway unit exclusively owns nginx. e2scrub_reap
+# is a host ext4 maintenance unit that has no purpose in the container.
+rm -f /etc/systemd/system/multi-user.target.wants/nginx.service
+rm -f /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service
 for unit in /system-init/units/*.service; do
   base="$(basename "$unit")"
   # Core units are managed by the image; always refresh them on boot.
@@ -296,7 +302,7 @@ for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
   case "$unit_name" in
-    cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|tailscale.service|telegram-backup.service) continue ;;
+    cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done

@@ -22,7 +22,7 @@ fi
 # ---------------------------------------------------------------------------
 # Managed desktop configuration (versioned migration on image upgrades)
 # ---------------------------------------------------------------------------
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1.1')"
 UI_STAMP="/root/.config/.novnc-ui-version"
 
 seed_config() {
@@ -84,6 +84,9 @@ exec dbus-launch --exit-with-session bash -c '
   eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true
   printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true
   export GNOME_KEYRING_CONTROL
+  # No accessibility bus runs in this lightweight session; suppress GTK AT-SPI warnings.
+  export NO_AT_BRIDGE=1
+  unset GTK_MODULES
 
   openbox --sm-disable &
   OB_PID=$!

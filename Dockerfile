@@ -256,7 +256,8 @@ COPY systemd/units/*.service /system-init/units/
 
 RUN cp /usr/share/themes/Breeze-ob/openbox-3/*.xbm /usr/share/themes/Novnc-Dark/openbox-3/ \
     && { command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f /usr/share/icons/breeze-dark >/dev/null 2>&1 || true; } \
-    && echo "v4.1" > /system-init/.image_version \
+    && rm -f /etc/systemd/system/multi-user.target.wants/nginx.service /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service \
+    && echo "v4.1.1" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \
