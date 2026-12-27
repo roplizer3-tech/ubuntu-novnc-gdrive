@@ -1,0 +1,12 @@
+[Unit]
+Description=Desktop Cookie Session Login Service
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/system-init/scripts/start-desktop-auth.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

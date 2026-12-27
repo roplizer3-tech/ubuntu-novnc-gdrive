@@ -86,11 +86,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-pip \
     python3.15 \
     python3.15-venv \
-    python3-websockify \
     python3-numpy \
-    tigervnc-standalone-server \
-    tigervnc-common \
-    tigervnc-tools \
     autocutsel \
     x11-xkb-utils \
     x11-xserver-utils \
@@ -122,6 +118,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && sed -i 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/; s/# ar_EG.UTF-8 UTF-8/ar_EG.UTF-8 UTF-8/' /etc/locale.gen \
     && locale-gen \
     && rm -rf /var/lib/apt/lists/*
+
+# KasmVNC v1.5.2 (Ubuntu 24.04 Noble package, pinned + checksum-verified).
+# Replaces TigerVNC + noVNC/websockify with one modern web desktop server:
+# WebP/JPEG dynamic encoding, video mode, seamless clipboard, built-in WebSocket.
+RUN curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+      https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_ubuntu_noble_1.5.2_amd64.deb \
+      -o /tmp/kasmvnc.deb \
+    && echo "89a5d1fbe9e032b122202be158a2b25f15c97e0a5b8dcf92a5e6835c7b7b2acd  /tmp/kasmvnc.deb" | sha256sum -c - \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/kasmvnc.deb \
+    && rm -f /tmp/kasmvnc.deb \
+    && rm -rf /var/lib/apt/lists/* \
+    && (/usr/bin/kasmvncserver -h >/dev/null 2>&1 || true)
 
 # Latest Node.js LTS (pinned + checksum-verified)
 RUN set -eux; \
@@ -161,10 +170,11 @@ RUN mkdir -p /tmp/dummy-systemd/DEBIAN && printf '%s\n' \
     && dpkg -i /tmp/dummy-systemd.deb \
     && rm -rf /tmp/dummy-systemd /tmp/dummy-systemd.deb
 
-RUN mkdir -p /system-init/bin /system-init/lib /system-init/novnc /system-init/scripts /system-init/units /system-init/gateway \
+RUN mkdir -p /system-init/bin /system-init/lib /system-init/scripts /system-init/units /system-init/gateway \
     /system-init/config/openbox /system-init/config/tint2 /system-init/config/pcmanfm \
     /system-init/config/libfm /system-init/config/gtk /system-init/config/rofi /system-init/config/desktop \
     /system-init/config/lxterminal /system-init/config/wallpaper \
+    /system-init/config/kasmvnc /system-init/config/auth \
     /usr/share/themes/Novnc-Dark/openbox-3 \
     && cp /etc/nginx/mime.types /system-init/gateway/mime.types
 
@@ -196,14 +206,6 @@ RUN TS_TARBALL="$(curl -fsSL 'https://pkgs.tailscale.com/stable/?mode=json' | jq
     && ln -sfn /system-init/bin/tailscaled /usr/sbin/tailscaled \
     && rm -rf /tmp/tailscale.tgz /tmp/tailscale_*_amd64
 
-# Install noVNC v1.7.0 (latest stable) with docs/tests pruned
-RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz -o /tmp/novnc.tar.gz \
-    && tar -xzf /tmp/novnc.tar.gz -C /tmp \
-    && cp -a /tmp/noVNC-1.7.0/* /system-init/novnc/ \
-    && rm -rf /system-init/novnc/docs /system-init/novnc/tests \
-    && find /system-init/novnc -exec touch {} + \
-    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.7.0
-
 # Install docker-systemctl-replacement core as a fallback (pinned to last known-good commit)
 RUN DSCT=7dcf94d769a17edb2a5a0e4642e4c4276cb0476a \
     && (curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/${DSCT}/files/docker/systemctl3.py" -o /system-init/bin/systemctl3-core.py \
@@ -227,10 +229,11 @@ COPY scripts/service-watchdog.py /system-init/scripts/service-watchdog.py
 COPY scripts/telegram-persist.sh /system-init/scripts/telegram-persist.sh
 COPY scripts/telegram_persist.py /system-init/scripts/telegram_persist.py
 COPY tools/telegram-login.py /system-init/scripts/telegram-login.py
-COPY tools/rfb_ws_probe.py /system-init/scripts/rfb-ws-probe.py
+COPY tools/desktop_probe.py /system-init/scripts/desktop-probe.py
 COPY scripts/xstartup /system-init/scripts/xstartup
-COPY scripts/start-xvnc.sh /system-init/scripts/start-xvnc.sh
-COPY scripts/start-novnc.sh /system-init/scripts/start-novnc.sh
+COPY scripts/start-kasmvnc.sh /system-init/scripts/start-kasmvnc.sh
+COPY scripts/desktop_auth.py /system-init/scripts/desktop_auth.py
+COPY scripts/start-desktop-auth.sh /system-init/scripts/start-desktop-auth.sh
 COPY scripts/start-gateway-nginx.sh /system-init/scripts/start-gateway-nginx.sh
 COPY scripts/start-tailscale.sh /system-init/scripts/start-tailscale.sh
 COPY scripts/entrypoint.sh /system-init/scripts/entrypoint.sh
@@ -250,6 +253,8 @@ COPY config/gtk/gtkrc-2.0 /system-init/config/gtk/gtkrc-2.0
 COPY config/rofi/config.rasi /system-init/config/rofi/config.rasi
 COPY config/lxterminal/lxterminal.conf /system-init/config/lxterminal/lxterminal.conf
 COPY config/wallpaper/novnc-dark.png /system-init/config/wallpaper/novnc-dark.png
+COPY config/kasmvnc/kasmvnc.yaml /system-init/config/kasmvnc/kasmvnc.yaml
+COPY config/auth/login.html /system-init/config/auth/login.html
 COPY config/themes/Novnc-Dark/openbox-3/themerc /usr/share/themes/Novnc-Dark/openbox-3/themerc
 COPY config/desktop/*.desktop /system-init/config/desktop/
 COPY config/applications/rofi-apps.desktop /usr/share/applications/rofi-apps.desktop
@@ -258,7 +263,7 @@ COPY systemd/units/*.service /system-init/units/
 RUN cp /usr/share/themes/Breeze-ob/openbox-3/*.xbm /usr/share/themes/Novnc-Dark/openbox-3/ \
     && { command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f /usr/share/icons/breeze-dark >/dev/null 2>&1 || true; } \
     && rm -f /etc/systemd/system/multi-user.target.wants/nginx.service /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service \
-    && echo "v4.1.3" > /system-init/.image_version \
+    && echo "v4.2.0" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \

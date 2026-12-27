@@ -1,4 +1,4 @@
-name: Build, Test, and Push Ubuntu noVNC Telegram Persistence
+name: Build, Test, and Push Ubuntu Cloud Desktop (KasmVNC + Telegram Persistence)
 
 on:
   push:
@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v4.1.3 - noVNC 1.7 browser URL + RFB/WebSocket e2e incl. legacy alias, nginx static+gzip, VNC tuning, clean units, Node.js 26 + Python 3.15, Telegram round-trip)"
+      - name: "Run CI Smoke Tests (v4.2.0 - KasmVNC web desktop, cookie login, WebSocket probe, clipboard config, clean units, Node.js 26 + Python 3.15, Telegram round-trip)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-telegram
@@ -50,56 +50,63 @@ jobs:
               if docker inspect "$c" >/dev/null 2>&1; then
                 echo "=== CONTAINER LOGS ($c) ==="; docker logs "$c" || true
                 echo "=== PS ($c) ==="; docker exec "$c" ps aux || true
-                echo "=== SYSTEMCTL STATUS ($c) ==="; docker exec "$c" systemctl status cproc-sync xvnc novnc port-gateway gateway-nginx telegram-backup || true
+                echo "=== SYSTEMCTL STATUS ($c) ==="; docker exec "$c" systemctl status cproc-sync kasmvnc desktop-auth port-gateway gateway-nginx telegram-backup || true
                 docker rm -f "$c" || true
               fi
             done
           ' EXIT
 
-          echo "Waiting for noVNC HTTP 200 via Nginx Gateway..."
-          for i in $(seq 1 45); do
-            if curl -sf http://127.0.0.1:6080/_novnc/v17/vnc.html >/dev/null; then
-              echo "noVNC via Nginx ready on attempt $i"
+          echo "Waiting for KasmVNC login page via Nginx Gateway..."
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:6080/login | grep -q "Ubuntu Cloud Desktop"; then
+              echo "KasmVNC login page ready on attempt $i"
               break
             fi
-            if [ "$i" -eq 45 ]; then
-              echo "Timed out waiting for noVNC"
+            if [ "$i" -eq 60 ]; then
+              echo "Timed out waiting for KasmVNC login page"
               exit 1
             fi
             sleep 1
           done
 
+          echo "Checking KasmVNC redirects, cookie login, assets and WebSocket..."
           ROOT_HDR=$(curl -sI http://127.0.0.1:6080/)
-          echo "$ROOT_HDR" | grep -qi "location: /_novnc/v17/vnc.html"
-          echo "$ROOT_HDR" | grep -qi "path=\.\./websockify"
-          ROOT_LOC=$(printf '%s\n' "$ROOT_HDR" | tr -d '\r' | awk 'tolower($1)=="location:"{print $2}')
-          # Resolve exactly like noVNC 1.7: new URL(path, location.href)
-          WS_PATH=$(docker exec ci-test node -e "const u=new URL(process.argv[1],'http://127.0.0.1:6080');const p=u.searchParams.get('path');console.log(new URL(p,u).pathname)" "$ROOT_LOC")
-          echo "noVNC redirect location: $ROOT_LOC"
-          echo "resolved WebSocket path: $WS_PATH"
-          [ "$WS_PATH" = "/_novnc/websockify" ]
-          UIJS_HDR=$(curl -sf -H "Accept-Encoding: gzip" -D - -o /dev/null http://127.0.0.1:6080/_novnc/v17/app/ui.js)
-          echo "$UIJS_HDR" | grep -qi "cache-control:.*max-age=86400"
-          echo "$UIJS_HDR" | grep -qi "content-encoding: gzip"
-          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/_novnc/v17/vnc.html)" = "200" ]
-          PACKAGE_JSON=$(curl -sf http://127.0.0.1:6080/_novnc/v17/package.json)
-          echo "$PACKAGE_JSON" | grep -q '"version": "1.7.0"'
-          echo "noVNC static assets served by nginx with gzip + cache OK"
-
-          check_ws_upgrade() {
-            local ws_path="$1"
-            local hdr
-            hdr=$(curl -s --max-time 2 -D - -o /dev/null \
-              -H "Connection: Upgrade" -H "Upgrade: websocket" \
-              -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-              -H "Sec-WebSocket-Protocol: binary" \
-              "http://127.0.0.1:6080${ws_path}" || true)
-            printf '%s\n' "$hdr" | head -1 | tr -d '\r' | grep -q " 101 "
-            echo "WebSocket upgrade OK: $ws_path"
-          }
-          check_ws_upgrade "/_novnc/websockify"
-          check_ws_upgrade "/_novnc/v17/websockify"
-          check_ws_upgrade "/_novnc/v17/_novnc/websockify"
+          echo "$ROOT_HDR" | grep -qi "^HTTP/.* 302"
+          echo "$ROOT_HDR" | grep -qi "location: /_kasm/"
+          UNAUTH_HDR=$(curl -sI http://127.0.0.1:6080/_kasm/)
+          echo "$UNAUTH_HDR" | grep -qi "location: /login?next="
+          LEGACY_HDR=$(curl -sI http://127.0.0.1:6080/_novnc/v17/vnc.html)
+          echo "$LEGACY_HDR" | grep -qi "location: /_kasm/"
+          LOGIN_HDR=$(curl -s -D - -o /dev/null -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=citestpass&next=/_kasm/" http://127.0.0.1:6080/login)
+          echo "$LOGIN_HDR" | grep -qi "^HTTP/.* 302"
+          echo "$LOGIN_HDR" | grep -qi "location: /_kasm/"
+          echo "$LOGIN_HDR" | grep -qi "set-cookie: desktop_session="
+          [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=definitely-wrong&next=/_kasm/" http://127.0.0.1:6080/login)" = "401" ]
+          rm -f /tmp/ci-desktop-cookies
+          curl -sf -c /tmp/ci-desktop-cookies -o /dev/null -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=citestpass&next=/_kasm/" http://127.0.0.1:6080/login
+          KASM_HTML=$(curl -sf -b /tmp/ci-desktop-cookies http://127.0.0.1:6080/_kasm/)
+          echo "$KASM_HTML" | grep -q "KasmVNC"
+          ASSET=$(printf '%s' "$KASM_HTML" | grep -oE '\./assets/[^"]+\.js' | head -1 | sed 's#^\./##')
+          echo "KasmVNC asset: $ASSET"
+          [ -n "$ASSET" ]
+          [ "$(curl -s -b /tmp/ci-desktop-cookies -o /dev/null -w '%{http_code}' "http://127.0.0.1:6080/_kasm/$ASSET")" = "200" ]
+          COOKIE=$(awk '$6=="desktop_session"{print $6"="$7}' /tmp/ci-desktop-cookies)
+          WS_HDR=$(curl -s --max-time 2 -D - -o /dev/null \
+            -H "Cookie: $COOKIE" \
+            -H "Origin: http://127.0.0.1:6080" \
+            -H "Connection: Upgrade" -H "Upgrade: websocket" \
+            -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+            -H "Sec-WebSocket-Protocol: binary" \
+            http://127.0.0.1:6080/websockify || true)
+          printf '%s\n' "$WS_HDR" | head -1 | tr -d '\r' | grep -q " 101 "
+          WS_UNAUTH_HDR=$(curl -s --max-time 2 -D - -o /dev/null \
+            -H "Origin: http://127.0.0.1:6080" \
+            -H "Connection: Upgrade" -H "Upgrade: websocket" \
+            -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+            -H "Sec-WebSocket-Protocol: binary" \
+            http://127.0.0.1:6080/websockify || true)
+          printf '%s\n' "$WS_UNAUTH_HDR" | head -1 | tr -d '\r' | grep -qv " 101 "
+          echo "KasmVNC cookie login, assets and WebSocket OK"
 
           echo "Checking latest runtimes (Node.js LTS + Python)..."
           docker exec ci-test node --version | grep -q '^v26\.15\.1$'
@@ -127,31 +134,32 @@ jobs:
             grep -q "novnc-dark.png" /root/.config/pcmanfm/LXDE/desktop-items-0.conf
             grep -q "Inter" /root/.config/tint2/tint2rc
             grep -q "scrot" /root/.config/openbox/rc.xml
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.1.1" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.2.0" ]
             backup-status | grep -q "Backups kept"
             test -f /root/.config/lxterminal/lxterminal.conf
             test -f /root/.config/gtk-4.0/settings.ini
-            test -f /system-init/novnc/vnc.html
-            test -f /system-init/novnc/core/rfb.js
-            test -f /system-init/novnc/package.json
-            test ! -d /system-init/novnc/tests
-            [ "$(cat /system-init/.image_version)" = "v4.1.3" ]
+            test -x /usr/bin/kasmvncserver
+            test -f /system-init/config/kasmvnc/kasmvnc.yaml
+            test -f /system-init/config/auth/login.html
+            test -f /system-init/scripts/desktop-probe.py
+            test ! -e /system-init/novnc
+            [ "$(cat /system-init/.image_version)" = "v4.2.0" ]
           '
 
           echo "Checking simulated systemd suite..."
-          for svc in cproc-sync xvnc novnc port-gateway gateway-nginx tailscale telegram-backup; do
+          for svc in cproc-sync kasmvnc desktop-auth port-gateway gateway-nginx tailscale telegram-backup; do
             status=$(docker exec ci-test systemctl is-active "$svc")
             echo "$svc -> $status"
             [ "$status" = "active" ]
           done
           docker exec ci-test tailscale version >/dev/null
-          docker exec ci-test journalctl -u xvnc.service -n 5 >/dev/null
+          docker exec ci-test journalctl -u kasmvnc.service -n 5 >/dev/null
           docker exec ci-test hostnamectl
           docker exec ci-test timedatectl
           docker exec ci-test sys-status >/dev/null
           SYS_STATUS_OUT=$(docker exec ci-test sys-status)
           echo "$SYS_STATUS_OUT" | grep -q "Telegram Backup"
-          echo "$SYS_STATUS_OUT" | grep -q "v4.1"
+          echo "$SYS_STATUS_OUT" | grep -q "v4.2"
           echo "$SYS_STATUS_OUT" | grep -q "Node.js"
           docker exec ci-test python3 -c "import telethon, cryptg"
           if docker exec ci-test sh -c "command -v rclone" >/dev/null 2>&1; then
@@ -159,22 +167,24 @@ jobs:
             exit 1
           fi
           [ "$(docker exec ci-test stat -c %a /run/secrets/telegram.env)" = "600" ]
+          [ "$(docker exec ci-test stat -c %a /run/secrets/auth.json)" = "600" ]
+          [ "$(docker exec ci-test stat -c %a /run/secrets/kasmpasswd)" = "600" ]
+          [ "$(docker exec ci-test stat -c %a /etc/nginx/conf.d/kasm_auth.inc)" = "600" ]
 
           echo "Checking fast systemctl shim (system scope)..."
-          [ "$(docker exec ci-test systemctl show --property=ActiveState --value xvnc.service)" = "active" ]
-          docker exec ci-test systemctl status xvnc.service >/dev/null
-          docker exec ci-test systemctl list-units | grep -q "xvnc.service"
-          docker exec ci-test systemctl is-enabled xvnc.service | grep -q "enabled"
-          docker exec ci-test systemctl cat xvnc.service | grep -q "ExecStart="
+          [ "$(docker exec ci-test systemctl show --property=ActiveState --value kasmvnc.service)" = "active" ]
+          docker exec ci-test systemctl status kasmvnc.service >/dev/null
+          docker exec ci-test systemctl list-units | grep -q "kasmvnc.service"
+          docker exec ci-test systemctl is-enabled kasmvnc.service | grep -q "enabled"
+          docker exec ci-test systemctl cat kasmvnc.service | grep -q "ExecStart="
           docker exec ci-test systemctl is-system-running | grep -q "running"
           docker exec ci-test systemctl | head -1 >/dev/null 2>&1 || true
 
-          echo "Checking VNC performance flags and nginx worker count..."
-          XVNC_CMDLINE=$(docker exec ci-test bash -c 'tr "\0" " " < /proc/$(pgrep -x Xvnc)/cmdline')
-          echo "$XVNC_CMDLINE"
-          echo "$XVNC_CMDLINE" | grep -q -- "-UseBlacklist=0"
-          echo "$XVNC_CMDLINE" | grep -q -- "-AlwaysShared=1"
-          echo "$XVNC_CMDLINE" | grep -q -- "-CompareFB=2"
+          echo "Checking KasmVNC processes, listeners and nginx worker count..."
+          docker exec ci-test pgrep -x Xvnc >/dev/null
+          docker exec ci-test pgrep -f "/usr/bin/kasmvncserver :1" >/dev/null
+          docker exec ci-test ss -ltn | grep -q "127.0.0.1:6801"
+          docker exec ci-test ss -ltn | grep -q "127.0.0.1:6084"
           NGINX_PROCS=$(docker exec ci-test pgrep -xc nginx || true)
           echo "nginx processes: $NGINX_PROCS"
           [ "$NGINX_PROCS" -eq 2 ]
@@ -184,20 +194,30 @@ jobs:
           docker exec ci-test test ! -e /var/log/systemd-user/nginx_2eservice.log
           docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service
           docker exec ci-test test ! -e /var/log/systemd-user/e2scrub_5freap_2eservice.log
+          echo "Checking legacy TigerVNC/noVNC units were removed..."
+          docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/xvnc.service
+          docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/novnc.service
+          docker exec ci-test test ! -e /etc/systemd/system/xvnc.service
+          docker exec ci-test test ! -e /etc/systemd/system/novnc.service
 
-          echo "Checking end-to-end noVNC browser URL -> WebSocket -> VncAuth -> framebuffer..."
-          RFB_PROBE_OUT=$(docker exec ci-test /usr/bin/python3 /system-init/scripts/rfb-ws-probe.py \
-            --root-url http://127.0.0.1:6080/ \
-            --password citestpass --bad-attempts 5 --clients 2)
-          echo "$RFB_PROBE_OUT"
-          echo "$RFB_PROBE_OUT" | grep -q '"ok": true'
-          echo "$RFB_PROBE_OUT" | grep -q '"bad_attempts_rejected": 5'
-          echo "$RFB_PROBE_OUT" | grep -q '"shared_clients_ok": 2'
-          LEGACY_PROBE_OUT=$(docker exec ci-test /usr/bin/python3 /system-init/scripts/rfb-ws-probe.py \
-            --ws-url ws://127.0.0.1:6080/_novnc/v17/_novnc/websockify \
-            --password citestpass --bad-attempts 0 --clients 1)
-          echo "$LEGACY_PROBE_OUT"
-          echo "$LEGACY_PROBE_OUT" | grep -q '"ok": true'
+          echo "Checking end-to-end KasmVNC login -> asset -> WebSocket probe..."
+          PROBE_OUT=$(docker exec ci-test /usr/bin/python3 /system-init/scripts/desktop-probe.py \
+            --base-url http://127.0.0.1:6080/ \
+            --password citestpass --bad-attempts 3)
+          echo "$PROBE_OUT"
+          echo "$PROBE_OUT" | grep -q '"ok": true'
+          echo "$PROBE_OUT" | grep -q '"bad_attempts_rejected": 3'
+          echo "$PROBE_OUT" | grep -q '"desktop_http": 200'
+          echo "$PROBE_OUT" | grep -q '"ws_upgrade": 101'
+          echo "$PROBE_OUT" | grep -q '"unauth_ws_blocked": true'
+          docker exec ci-test bash -c '
+            set -e
+            DISPLAY=:1 xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null
+            DISPLAY=:1 scrot /tmp/ci-kasm.png
+            [ -s /tmp/ci-kasm.png ]
+            rm -f /tmp/ci-kasm.png
+          '
+          echo "KasmVNC desktop rendering verified"
 
           echo "Checking busctl, loginctl, and systemctl --user lifecycle..."
           docker exec ci-test bash -c '
@@ -210,7 +230,7 @@ jobs:
             busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixUser s :1.1 | grep -q "\"data\":\[0\]"
             loginctl enable-linger root
             [ "$(systemctl show --property=LoadState --value openclaw-gateway.service)" = "not-found" ]
-            [ "$(systemctl show --property=LoadState --value xvnc.service)" = "loaded" ]
+            [ "$(systemctl show --property=LoadState --value kasmvnc.service)" = "loaded" ]
             systemctl show --property=UnitPath --value | grep -q "/etc/systemd/system"
             [ "$(loginctl show-user root -p Linger --value)" = "yes" ]
             [ "$(loginctl show-user root --property=Linger)" = "Linger=yes" ]
@@ -403,13 +423,13 @@ jobs:
             -p 6080:6080 \
             test-ubuntu-novnc:ci
 
-          for i in $(seq 1 45); do
-            if curl -sf http://127.0.0.1:6080/_novnc/v17/vnc.html >/dev/null; then
-              echo "Restored noVNC via Nginx ready on attempt $i"
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:6080/login | grep -q "Ubuntu Cloud Desktop"; then
+              echo "Restored KasmVNC login page ready on attempt $i"
               break
             fi
-            if [ "$i" -eq 45 ]; then
-              echo "Timed out waiting for restored noVNC"
+            if [ "$i" -eq 60 ]; then
+              echo "Timed out waiting for restored KasmVNC login page"
               exit 1
             fi
             sleep 1
@@ -423,25 +443,29 @@ jobs:
           docker exec ci-test-restore python3 --version | grep -q 'Python 3\.15'
           docker exec ci-test-restore bash -c '
             set -e
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.1.1" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.2.0" ]
             grep -q "Novnc-Dark" /root/.config/openbox/rc.xml
             test -s /system-init/config/wallpaper/novnc-dark.png
+            test -x /usr/bin/kasmvncserver
           '
 
           for d in /root /usr /home /opt /var/lib/apt /var/lib/dpkg /var/lib/tailscale; do
             docker exec ci-test-restore bash -c "[ -d '$d' ] && [ ! -L '$d' ] && [ \"\$(realpath '$d')\" = '$d' ]"
           done
 
-          for svc in cproc-sync xvnc novnc port-gateway gateway-nginx tailscale telegram-backup; do
+          for svc in cproc-sync kasmvnc desktop-auth port-gateway gateway-nginx tailscale telegram-backup; do
             status=$(docker exec ci-test-restore systemctl is-active "$svc")
             echo "restored $svc -> $status"
             [ "$status" = "active" ]
           done
 
-          echo "Checking restored container end-to-end noVNC/RFB..."
-          docker exec ci-test-restore /usr/bin/python3 /system-init/scripts/rfb-ws-probe.py \
-            --root-url http://127.0.0.1:6080/ \
-            --password citestpass --bad-attempts 3 --clients 2
+          echo "Checking restored container end-to-end KasmVNC login/WebSocket..."
+          RESTORED_PROBE=$(docker exec ci-test-restore /usr/bin/python3 /system-init/scripts/desktop-probe.py \
+            --base-url http://127.0.0.1:6080/ \
+            --password citestpass --bad-attempts 3)
+          echo "$RESTORED_PROBE"
+          echo "$RESTORED_PROBE" | grep -q '"ok": true'
+          echo "$RESTORED_PROBE" | grep -q '"ws_upgrade": 101'
 
           echo "Checking system accounts and dpkg health after restore..."
           docker exec ci-test-restore bash -c '
@@ -452,7 +476,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v4.1.3 CI smoke tests passed!"
+          echo "All v4.2.0 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

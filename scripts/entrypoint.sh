@@ -33,24 +33,6 @@ if [ -z "$VNC_PASS" ]; then
   VNC_PASS="ubuntu1234"
   echo "[entrypoint] WARNING: VNC_PASSWORD not set; using default temporary password." >&2
 fi
-VNCPASSWD_BIN="$(command -v vncpasswd || command -v tigervncpasswd || true)"
-if [ -z "$VNCPASSWD_BIN" ]; then
-  echo "[entrypoint] ERROR: vncpasswd/tigervncpasswd not found!" >&2
-  exit 1
-fi
-printf '%s\n' "$VNC_PASS" | "$VNCPASSWD_BIN" -f > /run/secrets/vncpasswd
-chmod 600 /run/secrets/vncpasswd
-
-# Generate Apache/Nginx {SHA} htpasswd for Port Gateway (admin & root)
-/usr/bin/python3 -c '
-import base64, hashlib, sys
-pw = sys.argv[1].encode("utf-8")
-h = "{SHA}" + base64.b64encode(hashlib.sha1(pw).digest()).decode("ascii")
-with open("/run/gateway/htpasswd", "w", encoding="utf-8") as f:
-    f.write(f"admin:{h}\nroot:{h}\n")
-' "$VNC_PASS"
-chown root:www-data /run/gateway/htpasswd
-chmod 640 /run/gateway/htpasswd
 
 cat > /run/secrets/runtime.env <<EOF
 VNC_RESOLUTION='${VNC_RESOLUTION:-1280x720}'
@@ -80,7 +62,7 @@ fi
 # Unset secrets from main environment before restoring/launching services
 unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_TEST_DIR \
   BACKUP_NAME BACKUP_INTERVAL BACKUP_KEEP \
-  VNC_PASSWORD VNC_PASS TAILSCALE_API_KEY TAILSCALE_AUTHKEY
+  VNC_PASSWORD TAILSCALE_API_KEY TAILSCALE_AUTHKEY
 
 # 2. Restore /persist from Telegram if a backup is available
 echo "[entrypoint] Checking Telegram restore..."
@@ -88,7 +70,7 @@ echo "[entrypoint] Checking Telegram restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1.3')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.2.0')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
@@ -224,6 +206,38 @@ fi
 mkdir -p /etc/nginx/conf.d /etc/port-gateway /var/log/nginx /var/lib/nginx/body /run/systemd-user-pids /var/log/systemd-user /root/.config/systemd/user/default.target.wants
 chown -R www-data:www-data /var/log/nginx /var/lib/nginx
 
+# 5b. Desktop login secrets and KasmVNC backend BasicAuth. Generated after the
+# Telegram restore so stale copies restored from /etc or /run can never
+# override the fresh values. The browser authenticates with VNC_PASSWORD via
+# desktop-auth (cookie session); Nginx injects an internal random BasicAuth
+# header so KasmVNC's own 6+ character BasicAuth prompt is never shown.
+/usr/bin/python3 -c '
+import base64, hashlib, sys
+pw = sys.argv[1].encode("utf-8")
+h = "{SHA}" + base64.b64encode(hashlib.sha1(pw).digest()).decode("ascii")
+with open("/run/gateway/htpasswd", "w", encoding="utf-8") as f:
+    f.write(f"admin:{h}\nroot:{h}\n")
+' "$VNC_PASS"
+chown root:www-data /run/gateway/htpasswd
+chmod 640 /run/gateway/htpasswd
+
+printf '%s' "$VNC_PASS" | /usr/bin/python3 -c '
+import json, secrets, sys
+pw = sys.stdin.read()
+with open("/run/secrets/auth.json", "w", encoding="utf-8") as f:
+    json.dump({"password": pw, "cookie_secret": secrets.token_hex(32)}, f)
+'
+chmod 600 /run/secrets/auth.json
+
+rm -f /run/secrets/vncpasswd /run/secrets/kasmpasswd /etc/nginx/conf.d/kasm_auth.inc
+KASM_PASS="$(/usr/bin/python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+printf '%s\n%s\n' "$KASM_PASS" "$KASM_PASS" | /usr/bin/kasmvncpasswd -u admin -w /run/secrets/kasmpasswd >/dev/null
+chmod 600 /run/secrets/kasmpasswd
+KASM_BASIC="$(printf 'admin:%s' "$KASM_PASS" | base64 -w0)"
+printf 'proxy_set_header Authorization "Basic %s";\n' "$KASM_BASIC" > /etc/nginx/conf.d/kasm_auth.inc
+chmod 600 /etc/nginx/conf.d/kasm_auth.inc
+unset KASM_PASS KASM_BASIC VNC_PASS
+
 ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
 ln -sfn /system-init/bin/systemctl3-core.py /system-init/bin/systemctl3.py
 ln -sfn /system-init/bin/systemctl3-core.py /usr/bin/systemctl3.py
@@ -284,6 +298,11 @@ mkdir -p /etc/systemd/system/multi-user.target.wants
 # is a host ext4 maintenance unit that has no purpose in the container.
 rm -f /etc/systemd/system/multi-user.target.wants/nginx.service
 rm -f /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service
+# Drop legacy TigerVNC/noVNC units restored from older snapshots (v4.2+ uses
+# kasmvnc.service + desktop-auth.service instead).
+rm -f /etc/systemd/system/xvnc.service /etc/systemd/system/novnc.service \
+      /etc/systemd/system/multi-user.target.wants/xvnc.service \
+      /etc/systemd/system/multi-user.target.wants/novnc.service
 for unit in /system-init/units/*.service; do
   base="$(basename "$unit")"
   # Core units are managed by the image; always refresh them on boot.
@@ -295,14 +314,14 @@ done
 echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
 sleep 1
-/system-init/bin/systemctl start xvnc.service novnc.service port-gateway.service gateway-nginx.service tailscale.service telegram-backup.service
+/system-init/bin/systemctl start kasmvnc.service desktop-auth.service port-gateway.service gateway-nginx.service tailscale.service telegram-backup.service
 
 # Start any additional user-enabled system units
 for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
   case "$unit_name" in
-    cproc-sync.service|xvnc.service|novnc.service|port-gateway.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service) continue ;;
+    cproc-sync.service|kasmvnc.service|desktop-auth.service|port-gateway.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done
@@ -324,7 +343,7 @@ cleanup() {
     kill "$WATCHDOG_PID" 2>/dev/null || true
   fi
   /system-init/scripts/telegram-persist.sh backup || true
-  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service novnc.service xvnc.service telegram-backup.service cproc-sync.service || true
+  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service desktop-auth.service kasmvnc.service telegram-backup.service cproc-sync.service || true
   exit 0
 }
 trap cleanup TERM INT

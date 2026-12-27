@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ubuntu Cloud Desktop — تسجيل الدخول</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #181b24;
+      --panel-2: #202433;
+      --border: #2c3142;
+      --text: #e6e9f2;
+      --muted: #9aa3b8;
+      --accent: #7aa2f7;
+      --accent-2: #5b84e6;
+      --danger: #f7768e;
+      --ok: #9ece6a;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background:
+        radial-gradient(900px 500px at 85% -10%, rgba(122, 162, 247, .18), transparent 60%),
+        radial-gradient(700px 420px at 5% 110%, rgba(158, 206, 106, .10), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: Inter, "Segoe UI", Tahoma, Arial, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      min-height: 100vh;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: linear-gradient(180deg, var(--panel), #141720);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 30px 28px 26px;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+    .logo {
+      width: 44px; height: 44px; border-radius: 12px; flex: 0 0 auto;
+      display: grid; place-items: center;
+      background: linear-gradient(135deg, var(--accent), #bb9af7);
+      color: #0f1117; font-weight: 800; font-size: 20px;
+      box-shadow: 0 8px 24px rgba(122, 162, 247, .28);
+    }
+    h1 { font-size: 20px; margin: 0; font-weight: 700; letter-spacing: -.2px; }
+    .sub { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+    .desc { color: var(--muted); font-size: 14px; line-height: 1.7; margin: 0 0 20px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 7px; }
+    .pw-wrap { position: relative; }
+    input[type="password"], input[type="text"] {
+      width: 100%;
+      padding: 13px 14px;
+      padding-left: 46px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      font-size: 15px;
+      outline: none;
+      transition: border-color .15s, box-shadow .15s;
+      text-align: left;
+      direction: ltr;
+    }
+    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(122, 162, 247, .18); }
+    .toggle {
+      position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
+      background: transparent; border: 0; color: var(--muted); cursor: pointer;
+      font-size: 12px; padding: 6px 8px; border-radius: 8px;
+    }
+    .toggle:hover { color: var(--text); background: rgba(255,255,255,.06); }
+    button.submit {
+      width: 100%; margin-top: 16px; padding: 13px 16px;
+      border: 0; border-radius: 11px; cursor: pointer;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #0b1020; font-weight: 700; font-size: 15px;
+      transition: transform .08s, filter .15s;
+    }
+    button.submit:hover { filter: brightness(1.07); }
+    button.submit:active { transform: translateY(1px); }
+    .error {
+      display: flex; gap: 8px; align-items: center;
+      background: rgba(247, 118, 142, .10);
+      border: 1px solid rgba(247, 118, 142, .35);
+      color: #ffb3c1; border-radius: 10px;
+      padding: 10px 12px; font-size: 13px; margin-bottom: 15px;
+    }
+    .hint { margin: 16px 0 0; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.7; }
+    .features { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+    .chip {
+      font-size: 11.5px; color: #c7d2fe; background: rgba(122, 162, 247, .10);
+      border: 1px solid rgba(122, 162, 247, .22); padding: 5px 10px; border-radius: 999px;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <div class="logo">U</div>
+      <div>
+        <h1>Ubuntu Cloud Desktop</h1>
+        <p class="sub">KasmVNC Web Desktop</p>
+      </div>
+    </div>
+    <p class="desc">أدخل كلمة مرور سطح المكتب للدخول. يتم حفظ الجلسة في المتصفح لمدة 30 يومًا.</p>
+    __ERROR_BLOCK__
+    <form method="POST" action="/login" autocomplete="off">
+      <input type="hidden" name="next" value="__NEXT__">
+      <label for="password">كلمة المرور</label>
+      <div class="pw-wrap">
+        <input id="password" name="password" type="password" placeholder="VNC / Desktop password" autocomplete="current-password" autofocus required>
+        <button type="button" class="toggle" id="togglePw" aria-label="إظهار كلمة المرور">إظهار</button>
+      </div>
+      <button class="submit" type="submit">دخول إلى سطح المكتب</button>
+    </form>
+    <div class="features">
+      <span class="chip">WebP / JPEG dynamic encoding</span>
+      <span class="chip">نسخ ولصق مباشر</span>
+      <span class="chip">Mobile ready</span>
+    </div>
+    <p class="hint">كلمة المرور هي نفسها كلمة مرور VNC / Port Router الخاصة بهذا السيرفر.</p>
+  </main>
+  <script>
+    document.getElementById('togglePw').addEventListener('click', function () {
+      var input = document.getElementById('password');
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      this.textContent = show ? 'إخفاء' : 'إظهار';
+      input.focus();
+    });
+  </script>
+</body>
+</html>

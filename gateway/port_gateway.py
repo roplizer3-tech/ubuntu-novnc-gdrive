@@ -22,7 +22,7 @@ RUNTIME_ENV = "/run/secrets/runtime.env"
 
 NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 HOST_RE = re.compile(r"^[a-zA-Z0-9.-]{1,64}$")
-RESERVED_NAMES = {"_novnc", "_proxy", "vnc.html", "vnc_lite.html", "websockify"}
+RESERVED_NAMES = {"_novnc", "_kasm", "_proxy", "vnc.html", "vnc_lite.html", "websockify", "login", "logout"}
 DISALLOWED_PORTS = {6080, 6081, 6082}
 
 LOGIN_HTML = """<!DOCTYPE html>
@@ -102,7 +102,7 @@ LOGIN_HTML = """<!DOCTYPE html>
       <button type="submit">Sign In / دخول</button>
       <div id="err" class="err"></div>
     </form>
-    <a class="back" href="../">← Back to noVNC Desktop</a>
+    <a class="back" href="../">← Back to KasmVNC Desktop</a>
   </div>
   <script>
     async function doLogin(ev) {
@@ -258,7 +258,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="subtitle">انشر أي خدمة محلية (<code>127.0.0.1:PORT</code>) على رابط مباشر مثل <code>/&lt;name&gt;/</code></div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <a class="btn" href="../">noVNC Desktop</a>
+        <a class="btn" href="../">KasmVNC Desktop</a>
         <button class="btn" onclick="loadRoutes()">Refresh</button>
         <button class="btn btn-danger" onclick="logout()">Logout</button>
       </div>

@@ -1,9 +1,19 @@
 # ubuntu-novnc-gdrive — Development Roadmap (v4.x)
 
-Baseline release: **v4.1.3** (December 2026)
+Baseline release: **v4.2.0** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
-## 1. What v4.1.x fixed (baseline)
+## 0. v4.2.0 — KasmVNC web desktop + direct clipboard (delivered)
+
+v4.1.x fixed connection errors on TigerVNC + noVNC but web VNC still felt slow on high-latency links and had no reliable text clipboard sync. **v4.2.0 replaces TigerVNC + noVNC + websockify with KasmVNC 1.5.2**:
+
+- Single web desktop server (`kasmvnc.service`, display `:1`, internal HTTP/WebSocket on `127.0.0.1:6801`) with dynamic WebP/JPEG encoding, video mode, built-in client quality settings, mobile/touch support.
+- Nginx proxies `/_kasm/` + `/websockify`; `desktop-auth.service` provides a dark `/login` page using `VNC_PASSWORD` and a signed 30-day HttpOnly cookie; Nginx injects a random internal BasicAuth header to KasmVNC so the browser never sees a separate 6+ character KasmVNC prompt.
+- Seamless clipboard (text/HTML/PNG on Chromium) plus the KasmVNC clipboard panel; `autocutsel` still syncs X11 PRIMARY/CLIPBOARD.
+- Legacy `/_novnc/...` links redirect to `/_kasm/`; old TigerVNC/noVNC units are removed at boot.
+- `desktop-probe.py` verifies redirects, 3 rejected wrong passwords, cookie login, KasmVNC HTML + JS/CSS asset, authenticated `/websockify` upgrade (101) and unauthenticated WebSocket block in CI before and after restore.
+
+## 1. What v4.1.x fixed
 
 | Area | Before v4.1 | v4.1.3 |
 |---|---|---|
@@ -27,14 +37,14 @@ Measured on v4.1.x after deploying to all three apps (cgroup limits `cpu.max=200
 
 ## 2. Goals and success metrics
 
-| Metric | v4.1.1 baseline | Target |
+| Metric | v4.2.0 baseline | Target |
 |---|---|---|
 | Idle CPU inside cgroup | near 0% (host contention visible as steal) | < 2% average over 1 hour |
-| Working set (anon) | ~113 MB | < 180 MB, no leaks over 24 h |
+| Working set (anon) | ~113–120 MB | < 180 MB, no leaks over 24 h |
 | Nginx processes | 2 | 2 (never scales with host CPUs) |
-| VNC lockout after 5+ aborted logins | none | none (CI-tested) |
-| Two simultaneous clients | shared session | both stay connected (CI-tested) |
-| Boot/restore to healthy noVNC | ~140 s, 502 during restore | < 45 s warm, < 15 s HTTP maintenance page |
+| Wrong-password lockout | none; cookie login throttles after 8 failures / 5 min | none (CI-tested) |
+| Web clipboard sync | KasmVNC seamless + panel | verified on Android/iOS/Windows browsers |
+| Boot/restore to healthy KasmVNC | ~140 s, 502 during restore | < 45 s warm, < 15 s HTTP maintenance page |
 | Backup archive size | ~346 MB (desk-3/4), ~590 MB (desk-5, Chromium) | < 220 MB for desk-3/4, < 350 MB for desk-5 |
 | Backup duration | ~1–2 min (network dependent) | < 60 s typical |
 | Unexpected service restarts | 0 | 0 over 7-day soak |
@@ -54,7 +64,7 @@ Measured on v4.1.x after deploying to all three apps (cgroup limits `cpu.max=200
 
 **Exit criteria:** all checks green on three apps, no lockout/kick errors observed, no errors in logs after boot, backups uploaded.
 
-### P1 — v4.2.0: fast boot/restore + persistence v2 (2–4 weeks)
+### P1 — v4.3.0: fast boot/restore + persistence v2 (2–4 weeks)
 
 **Problem:** every boot restores a ~346 MB archive and does `mv /usr /usr.bak`, which forces overlay copy-up of the 1.3 GB `/usr`; this is the dominant cost and causes minutes of 502.
 
@@ -70,7 +80,7 @@ Measured on v4.1.x after deploying to all three apps (cgroup limits `cpu.max=200
    - Keep secrets out of archives; add archive-level encryption (opt-in `BACKUP_PASSPHRASE`, age/GPG) with a documented recovery warning.
 5. **System simulation hardening (same release):**
    - Add commonly expected `systemctl` verbs (`try-restart`, `reload-or-restart`, `is-failed`, `mask/unmask`) and JSON output for `sys-status --json` / health checks.
-   - Watchdog: HTTP/port readiness probes for `gateway-nginx` and `novnc`, memory guard for pcmanfm/tint2, optional Telegram alert on repeated restarts.
+   - Watchdog: HTTP/port readiness probes for `gateway-nginx` and `kasmvnc`, memory guard for pcmanfm/tint2, optional Telegram alert on repeated restarts.
    - Audit installed packages and remove unused defaults; verify `/etc/profile.d/cproc-isolation.sh` is loaded by interactive shells.
 
 **Exit criteria:** warm restore < 45 s, archive sizes below targets above, no 502 gap > 5 s, three consecutive restore drills pass, idle anon memory unchanged or lower.
