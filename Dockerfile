@@ -200,7 +200,7 @@ RUN TS_TARBALL="$(curl -fsSL 'https://pkgs.tailscale.com/stable/?mode=json' | jq
 RUN curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz -o /tmp/novnc.tar.gz \
     && tar -xzf /tmp/novnc.tar.gz -C /tmp \
     && cp -a /tmp/noVNC-1.7.0/* /system-init/novnc/ \
-    && rm -rf /system-init/novnc/docs /system-init/novnc/tests /system-init/novnc/package.json \
+    && rm -rf /system-init/novnc/docs /system-init/novnc/tests \
     && find /system-init/novnc -exec touch {} + \
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-1.7.0
 
@@ -227,6 +227,7 @@ COPY scripts/service-watchdog.py /system-init/scripts/service-watchdog.py
 COPY scripts/telegram-persist.sh /system-init/scripts/telegram-persist.sh
 COPY scripts/telegram_persist.py /system-init/scripts/telegram_persist.py
 COPY tools/telegram-login.py /system-init/scripts/telegram-login.py
+COPY tools/rfb_ws_probe.py /system-init/scripts/rfb-ws-probe.py
 COPY scripts/xstartup /system-init/scripts/xstartup
 COPY scripts/start-xvnc.sh /system-init/scripts/start-xvnc.sh
 COPY scripts/start-novnc.sh /system-init/scripts/start-novnc.sh
@@ -257,7 +258,7 @@ COPY systemd/units/*.service /system-init/units/
 RUN cp /usr/share/themes/Breeze-ob/openbox-3/*.xbm /usr/share/themes/Novnc-Dark/openbox-3/ \
     && { command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f /usr/share/icons/breeze-dark >/dev/null 2>&1 || true; } \
     && rm -f /etc/systemd/system/multi-user.target.wants/nginx.service /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service \
-    && echo "v4.1.1" > /system-init/.image_version \
+    && echo "v4.1.2" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py /system-init/config/desktop/*.desktop \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \

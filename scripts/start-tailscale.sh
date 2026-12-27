@@ -128,7 +128,7 @@ TS_DIRECT_URL=""
 TS_FUNNEL_URL=""
 TS_PROXY_URL=""
 
-NOVNC_QUERY="path=_novnc/websockify&autoconnect=true&resize=${VNC_RESIZE:-scale}&quality=${VNC_QUALITY:-5}&compression=${VNC_COMPRESSION:-5}"
+NOVNC_QUERY="path=../websockify&autoconnect=true&resize=${VNC_RESIZE:-scale}&quality=${VNC_QUALITY:-5}&compression=${VNC_COMPRESSION:-5}"
 
 if [ -n "$TS_IP" ]; then
   TS_DIRECT_URL="http://${TS_IP}:${PORT}/_novnc/v17/vnc.html?${NOVNC_QUERY}"

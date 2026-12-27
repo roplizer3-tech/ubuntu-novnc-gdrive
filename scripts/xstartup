@@ -22,15 +22,18 @@ fi
 # ---------------------------------------------------------------------------
 # Managed desktop configuration (versioned migration on image upgrades)
 # ---------------------------------------------------------------------------
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1.1')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v4.1.2')"
 UI_STAMP="/root/.config/.novnc-ui-version"
+# Desktop config schema version; keep independent from image version so image-only
+# releases do not unnecessarily reseed managed user configs.
+UI_VERSION="v4.1.1"
 
 seed_config() {
   mkdir -p "$(dirname "$2")"
   cp -af "$1" "$2"
 }
 
-if [ ! -f "$UI_STAMP" ] || [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$IMAGE_VER" ]; then
+if [ ! -f "$UI_STAMP" ] || [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$UI_VERSION" ]; then
   seed_config /system-init/config/openbox/menu.xml      /root/.config/openbox/menu.xml
   seed_config /system-init/config/openbox/rc.xml        /root/.config/openbox/rc.xml
   seed_config /system-init/config/tint2/tint2rc         /root/.config/tint2/tint2rc
@@ -41,7 +44,7 @@ if [ ! -f "$UI_STAMP" ] || [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$IMAGE
   seed_config /system-init/config/gtk/gtkrc-2.0         /root/.gtkrc-2.0
   seed_config /system-init/config/rofi/config.rasi      /root/.config/rofi/config.rasi
   seed_config /system-init/config/lxterminal/lxterminal.conf /root/.config/lxterminal/lxterminal.conf
-  printf '%s\n' "$IMAGE_VER" > "$UI_STAMP"
+  printf '%s\n' "$UI_VERSION" > "$UI_STAMP"
   chmod 644 "$UI_STAMP"
 fi
 

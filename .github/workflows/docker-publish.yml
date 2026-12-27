@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v4.1.1 - noVNC 1.7 via nginx static+gzip, VNC tuning, 1 nginx worker, clean systemd units, Node.js 26 + Python 3.15, Telegram round-trip)"
+      - name: "Run CI Smoke Tests (v4.1.2 - noVNC 1.7 browser URL + RFB/WebSocket e2e, nginx static+gzip, VNC tuning, clean units, Node.js 26 + Python 3.15, Telegram round-trip)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-telegram
@@ -71,11 +71,34 @@ jobs:
 
           ROOT_HDR=$(curl -sI http://127.0.0.1:6080/)
           echo "$ROOT_HDR" | grep -qi "location: /_novnc/v17/vnc.html"
+          echo "$ROOT_HDR" | grep -qi "path=\.\./websockify"
+          ROOT_LOC=$(printf '%s\n' "$ROOT_HDR" | tr -d '\r' | awk 'tolower($1)=="location:"{print $2}')
+          # Resolve exactly like noVNC 1.7: new URL(path, location.href)
+          WS_PATH=$(docker exec ci-test node -e "const u=new URL(process.argv[1],'http://127.0.0.1:6080');const p=u.searchParams.get('path');console.log(new URL(p,u).pathname)" "$ROOT_LOC")
+          echo "noVNC redirect location: $ROOT_LOC"
+          echo "resolved WebSocket path: $WS_PATH"
+          [ "$WS_PATH" = "/_novnc/websockify" ]
           UIJS_HDR=$(curl -sf -H "Accept-Encoding: gzip" -D - -o /dev/null http://127.0.0.1:6080/_novnc/v17/app/ui.js)
           echo "$UIJS_HDR" | grep -qi "cache-control:.*max-age=86400"
           echo "$UIJS_HDR" | grep -qi "content-encoding: gzip"
           [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/_novnc/v17/vnc.html)" = "200" ]
+          PACKAGE_JSON=$(curl -sf http://127.0.0.1:6080/_novnc/v17/package.json)
+          echo "$PACKAGE_JSON" | grep -q '"version": "1.7.0"'
           echo "noVNC static assets served by nginx with gzip + cache OK"
+
+          check_ws_upgrade() {
+            local ws_path="$1"
+            local hdr
+            hdr=$(curl -s --max-time 2 -D - -o /dev/null \
+              -H "Connection: Upgrade" -H "Upgrade: websocket" \
+              -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+              -H "Sec-WebSocket-Protocol: binary" \
+              "http://127.0.0.1:6080${ws_path}" || true)
+            printf '%s\n' "$hdr" | head -1 | tr -d '\r' | grep -q " 101 "
+            echo "WebSocket upgrade OK: $ws_path"
+          }
+          check_ws_upgrade "/_novnc/websockify"
+          check_ws_upgrade "/_novnc/v17/websockify"
 
           echo "Checking latest runtimes (Node.js LTS + Python)..."
           docker exec ci-test node --version | grep -q '^v26\.15\.1$'
@@ -109,7 +132,9 @@ jobs:
             test -f /root/.config/gtk-4.0/settings.ini
             test -f /system-init/novnc/vnc.html
             test -f /system-init/novnc/core/rfb.js
+            test -f /system-init/novnc/package.json
             test ! -d /system-init/novnc/tests
+            [ "$(cat /system-init/.image_version)" = "v4.1.2" ]
           '
 
           echo "Checking simulated systemd suite..."
@@ -158,6 +183,15 @@ jobs:
           docker exec ci-test test ! -e /var/log/systemd-user/nginx_2eservice.log
           docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service
           docker exec ci-test test ! -e /var/log/systemd-user/e2scrub_5freap_2eservice.log
+
+          echo "Checking end-to-end noVNC browser URL -> WebSocket -> VncAuth -> framebuffer..."
+          RFB_PROBE_OUT=$(docker exec ci-test /usr/bin/python3 /system-init/scripts/rfb-ws-probe.py \
+            --root-url http://127.0.0.1:6080/ \
+            --password citestpass --bad-attempts 5 --clients 2)
+          echo "$RFB_PROBE_OUT"
+          echo "$RFB_PROBE_OUT" | grep -q '"ok": true'
+          echo "$RFB_PROBE_OUT" | grep -q '"bad_attempts_rejected": 5'
+          echo "$RFB_PROBE_OUT" | grep -q '"shared_clients_ok": 2'
 
           echo "Checking busctl, loginctl, and systemctl --user lifecycle..."
           docker exec ci-test bash -c '
@@ -398,6 +432,11 @@ jobs:
             [ "$status" = "active" ]
           done
 
+          echo "Checking restored container end-to-end noVNC/RFB..."
+          docker exec ci-test-restore /usr/bin/python3 /system-init/scripts/rfb-ws-probe.py \
+            --root-url http://127.0.0.1:6080/ \
+            --password citestpass --bad-attempts 3 --clients 2
+
           echo "Checking system accounts and dpkg health after restore..."
           docker exec ci-test-restore bash -c '
             getent group messagebus >/dev/null
@@ -407,7 +446,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v4.1.1 CI smoke tests passed!"
+          echo "All v4.1.2 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

@@ -2,8 +2,8 @@
 
 Lightweight **Ubuntu 24.04 Minimal** cloud desktop for CranL apps, with full-system persistence stored in **Telegram** over MTProto (Telethon).
 
-- **Desktop (v4.1.1):** TigerVNC + noVNC **v1.7.0** behind Nginx gateway, Openbox with a custom **Novnc-Dark** theme, tint2 top panel, pcmanfm desktop with a lightweight generated wallpaper, rofi launcher, lxterminal (Catppuccin palette), Breeze Dark icons, Inter UI font, scrot screenshots.
-- **VNC performance & reliability (v4.1.1):** noVNC static assets are served directly by Nginx with **gzip + 24h browser cache** (websockify only relays the WebSocket), single Nginx worker matching container limits, **TigerVNC blacklisting disabled** (`-UseBlacklist=0`) so the localhost websockify proxy can never lock out clients after failed/aborted logins, **shared sessions** (`-AlwaysShared=1`) so phone + desktop clients do not kick each other, framebuffer comparison enabled (`-CompareFB=2`), and tuned defaults (30 FPS, quality 5, compression 5). The conflicting distro `nginx.service` and host-only `e2scrub_reap.service` are disabled on boot, so no bind errors or pointless units run. Desktop shell stderr goes to `/var/log/desktop-shell.log`, with AT-SPI warnings suppressed via `NO_AT_BRIDGE=1`.
+- **Desktop (v4.1.2):** TigerVNC + noVNC **v1.7.0** behind Nginx gateway, Openbox with a custom **Novnc-Dark** theme, tint2 top panel, pcmanfm desktop with a lightweight generated wallpaper, rofi launcher, lxterminal (Catppuccin palette), Breeze Dark icons, Inter UI font, scrot screenshots.
+- **VNC performance & reliability (v4.1.2):** noVNC static assets are served directly by Nginx with **gzip + 24h browser cache** (websockify only relays the WebSocket), single Nginx worker matching container limits, **TigerVNC blacklisting disabled** (`-UseBlacklist=0`) so the localhost websockify proxy can never lock out clients after failed/aborted logins, **shared sessions** (`-AlwaysShared=1`) so phone + desktop clients do not kick each other, framebuffer comparison enabled (`-CompareFB=2`), and tuned defaults (30 FPS, quality 5, compression 5). **Browser connection fix (v4.1.2):** noVNC 1.7 resolves the `path` query relative to `/_novnc/v17/vnc.html`, so links now use `path=../websockify` to reach `/_novnc/websockify` (the older `path=_novnc/websockify` resolved to a 404 `/_novnc/v17/_novnc/websockify`); `/_novnc/v17/websockify` is also proxied as a fallback, and `package.json` is retained so the UI version fetch does not 404. The conflicting distro `nginx.service` and host-only `e2scrub_reap.service` are disabled on boot, so no bind errors or pointless units run. Desktop shell stderr goes to `/var/log/desktop-shell.log`, with AT-SPI warnings suppressed via `NO_AT_BRIDGE=1`.
 - **Runtimes:** **Node.js v26.15.1 LTS** (`node`, `npm`, `npx`) and **Python 3.15** as the default user-facing `python3`/`pip3`; the system `/usr/bin/python3` (3.12) is kept for apt packages and the persistence helper. Telethon is available for both interpreters, and `python3 -m venv` works.
 - **VPN:** userspace Tailscale client/daemon with optional Funnel.
 - **System simulation:** fast custom `systemctl`/`systemctl --user` wrapper backed by `systemd_shim` (systemctl3-core is only used as a fallback for rare subcommands), lightweight `journalctl`, `loginctl`/`busctl` shims, cgroup resource isolation, and a single-process service watchdog that restarts crashed units with backoff while honouring manual `systemctl stop`.
@@ -46,7 +46,19 @@ Secrets are written once at boot to `/run/secrets/telegram.env` (mode `600`) and
 | `Super+Left/Right/Up/Down` | Snap left/right, maximize, unmaximize |
 | `Alt+Tab`, `Alt+F4` | Window switcher, close window |
 
-Managed desktop configs are versioned (`/root/.config/.novnc-ui-version`, currently `v4.1.1`) and refreshed automatically on image upgrades while keeping user files in `/root` intact.
+Managed desktop configs are versioned (`/root/.config/.novnc-ui-version`, currently `v4.1.1`) and refreshed automatically when the config schema changes while keeping user files in `/root` intact. Image releases use `/system-init/.image_version` independently.
+
+## Troubleshooting a connection
+
+Run the built-in end-to-end probe inside the container (works with the real redirect, WebSocket, VncAuth, wrong-password attempts, and two shared clients):
+
+```bash
+/usr/bin/python3 /system-init/scripts/rfb-ws-probe.py \
+  --root-url http://127.0.0.1:6080/ \
+  --vncpasswd-file /run/secrets/vncpasswd
+```
+
+It prints a JSON object with `"ok": true`, framebuffer size, rejected bad attempts, and shared client count. In CI the same probe runs with `--password citestpass --bad-attempts 5 --clients 2` before and after the Telegram restore round-trip.
 
 ## VNC performance notes
 
@@ -84,7 +96,7 @@ Status files: `/run/last_restore`, `/run/last_backup`. Helper commands: `/usr/lo
 
 | Path | Purpose |
 |---|---|
-| `Dockerfile` | Ubuntu 24.04 image: desktop stack, Node.js 26 LTS, Python 3.15, Telethon, Tailscale, noVNC 1.7.0, theme assets, systemd simulator |
+| `Dockerfile` | Ubuntu 24.04 image: desktop stack, Node.js 26 LTS, Python 3.15, Telethon, Tailscale, noVNC 1.7.0, `rfb-ws-probe.py`, theme assets, systemd simulator |
 | `docs/ROADMAP_v4.x.md` | v4.x development roadmap: verified baseline, metrics, v4.2 fast restore/backup v2, v4.3 Control Center/security, v4.4 CI/observability |
 | `scripts/entrypoint.sh` | Secret isolation, restore, persistent-dir migration, service startup, shutdown backup |
 | `scripts/xstartup` | Openbox session, versioned config migration, keyring unlock, auto-respawning pcmanfm/tint2 |

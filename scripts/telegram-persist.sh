@@ -120,7 +120,7 @@ do_backup() {
     echo "$LOG_TAG Archiving system directories -> '${REMOTE_ARCHIVE}'..."
     mkdir -p "$META_DIR" /var/lib/tailscale
     if [ ! -f "${META_DIR}/.image_version" ]; then
-      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v4.1.1" > "${META_DIR}/.image_version"
+      cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v4.1.2" > "${META_DIR}/.image_version"
     fi
     set +e
     tar --warning=no-file-changed --ignore-failed-read \

@@ -37,7 +37,7 @@ http {
         listen __PORT__;
 
         location = / {
-            return 302 /_novnc/v17/vnc.html?path=_novnc/websockify&autoconnect=true&resize=__VNC_RESIZE__&quality=__VNC_QUALITY__&compression=__VNC_COMPRESSION__&show_dot=true&reconnect=true&reconnect_delay=1500;
+            return 302 /_novnc/v17/vnc.html?path=../websockify&autoconnect=true&resize=__VNC_RESIZE__&quality=__VNC_QUALITY__&compression=__VNC_COMPRESSION__&show_dot=true&reconnect=true&reconnect_delay=1500;
         }
 
         location = /vnc.html {
@@ -51,8 +51,23 @@ http {
             add_header Cache-Control "public, max-age=86400" always;
         }
 
-        # WebSocket relay only (static files never go through websockify)
+        # WebSocket relay only (static files never go through websockify).
+        # Two exact aliases are supported:
+        #   /_novnc/websockify      (canonical, resolved from path=../websockify)
+        #   /_novnc/v17/websockify  (noVNC's default relative "websockify" path)
         location = /_novnc/websockify {
+            proxy_pass http://127.0.0.1:6081/websockify;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_buffering off;
+            proxy_socket_keepalive on;
+            proxy_read_timeout 86400s;
+            proxy_send_timeout 86400s;
+        }
+
+        location = /_novnc/v17/websockify {
             proxy_pass http://127.0.0.1:6081/websockify;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
