@@ -52,22 +52,11 @@ http {
         }
 
         # WebSocket relay only (static files never go through websockify).
-        # Two exact aliases are supported:
-        #   /_novnc/websockify      (canonical, resolved from path=../websockify)
-        #   /_novnc/v17/websockify  (noVNC's default relative "websockify" path)
-        location = /_novnc/websockify {
-            proxy_pass http://127.0.0.1:6081/websockify;
-            proxy_http_version 1.1;
-            proxy_set_header Upgrade $http_upgrade;
-            proxy_set_header Connection $connection_upgrade;
-            proxy_set_header Host $host;
-            proxy_buffering off;
-            proxy_socket_keepalive on;
-            proxy_read_timeout 86400s;
-            proxy_send_timeout 86400s;
-        }
-
-        location = /_novnc/v17/websockify {
+        # Matches:
+        #   /_novnc/websockify                 (canonical, path=../websockify)
+        #   /_novnc/v17/websockify             (noVNC's default relative path)
+        #   /_novnc/v17/_novnc/websockify      (legacy v4.1.1 URL from stale tabs/bookmarks)
+        location ~ ^/_novnc/(?:v17/)?(?:_novnc/)?websockify$ {
             proxy_pass http://127.0.0.1:6081/websockify;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;

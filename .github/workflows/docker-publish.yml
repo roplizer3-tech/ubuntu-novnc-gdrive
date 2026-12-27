@@ -26,7 +26,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v4.1.2 - noVNC 1.7 browser URL + RFB/WebSocket e2e, nginx static+gzip, VNC tuning, clean units, Node.js 26 + Python 3.15, Telegram round-trip)"
+      - name: "Run CI Smoke Tests (v4.1.3 - noVNC 1.7 browser URL + RFB/WebSocket e2e incl. legacy alias, nginx static+gzip, VNC tuning, clean units, Node.js 26 + Python 3.15, Telegram round-trip)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-telegram
@@ -99,6 +99,7 @@ jobs:
           }
           check_ws_upgrade "/_novnc/websockify"
           check_ws_upgrade "/_novnc/v17/websockify"
+          check_ws_upgrade "/_novnc/v17/_novnc/websockify"
 
           echo "Checking latest runtimes (Node.js LTS + Python)..."
           docker exec ci-test node --version | grep -q '^v26\.15\.1$'
@@ -134,7 +135,7 @@ jobs:
             test -f /system-init/novnc/core/rfb.js
             test -f /system-init/novnc/package.json
             test ! -d /system-init/novnc/tests
-            [ "$(cat /system-init/.image_version)" = "v4.1.2" ]
+            [ "$(cat /system-init/.image_version)" = "v4.1.3" ]
           '
 
           echo "Checking simulated systemd suite..."
@@ -192,6 +193,11 @@ jobs:
           echo "$RFB_PROBE_OUT" | grep -q '"ok": true'
           echo "$RFB_PROBE_OUT" | grep -q '"bad_attempts_rejected": 5'
           echo "$RFB_PROBE_OUT" | grep -q '"shared_clients_ok": 2'
+          LEGACY_PROBE_OUT=$(docker exec ci-test /usr/bin/python3 /system-init/scripts/rfb-ws-probe.py \
+            --ws-url ws://127.0.0.1:6080/_novnc/v17/_novnc/websockify \
+            --password citestpass --bad-attempts 0 --clients 1)
+          echo "$LEGACY_PROBE_OUT"
+          echo "$LEGACY_PROBE_OUT" | grep -q '"ok": true'
 
           echo "Checking busctl, loginctl, and systemctl --user lifecycle..."
           docker exec ci-test bash -c '
@@ -446,7 +452,7 @@ jobs:
             command -v tree >/dev/null
           '
 
-          echo "All v4.1.2 CI smoke tests passed!"
+          echo "All v4.1.3 CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

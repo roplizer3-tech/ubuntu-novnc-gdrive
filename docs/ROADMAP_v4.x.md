@@ -1,13 +1,13 @@
 # ubuntu-novnc-gdrive — Development Roadmap (v4.x)
 
-Baseline release: **v4.1.2** (December 2026)
+Baseline release: **v4.1.3** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
 ## 1. What v4.1.x fixed (baseline)
 
-| Area | Before v4.1 | v4.1.2 |
+| Area | Before v4.1 | v4.1.3 |
 |---|---|---|
-| Browser connection | noVNC 1.7 resolved `path=_novnc/websockify` against `/_novnc/v17/vnc.html` → 404 at `/_novnc/v17/_novnc/websockify`; `package.json` 404 | Relative `path=../websockify` resolves to `/_novnc/websockify`; `/_novnc/v17/websockify` also proxied; `package.json` retained |
+| Browser connection | noVNC 1.7 resolved `path=_novnc/websockify` against `/_novnc/v17/vnc.html` → 404 at `/_novnc/v17/_novnc/websockify`; `package.json` 404 | Relative `path=../websockify` resolves to `/_novnc/websockify`; `/_novnc/v17/websockify` and legacy `/_novnc/v17/_novnc/websockify` also proxied; `package.json` retained |
 | VNC lockouts | `-UseBlacklist=0` missing; a few aborted/wrong-password logins from the localhost websockify proxy blacklisted `127.0.0.1` and locked out every device | Blacklisting disabled (`-UseBlacklist=0`) |
 | Multi-device sessions | `-AlwaysShared=0 -DisconnectClients=1` kicked the other client (phone vs desktop) | `-AlwaysShared=1`, no client disconnects |
 | VNC encoding | 60 FPS, `CompareFB=0`, quality 6 / compression 2 | 30 FPS, `CompareFB=2`, quality 5 / compression 5 (overridable via env) |
