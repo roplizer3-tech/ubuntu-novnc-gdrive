@@ -42,22 +42,6 @@ RUN apt-get update \
     && apt-get -y full-upgrade \
     && rm -rf /var/lib/apt/lists/*
 
-# Register a dummy systemd package so apt dependencies on systemd/udev never
-# install a real init system or overwrite our systemctl simulator.
-RUN mkdir -p /tmp/dummy-systemd/DEBIAN && printf '%s\n' \
-    'Package: systemd' \
-    'Version: 999.0-1container' \
-    'Section: admin' \
-    'Priority: optional' \
-    'Architecture: all' \
-    'Provides: systemd-sysv, systemd-timesyncd, systemd-resolved, udev' \
-    'Maintainer: container@local' \
-    'Description: Simulated systemd package for container' \
-    > /tmp/dummy-systemd/DEBIAN/control \
-    && dpkg-deb --build /tmp/dummy-systemd /tmp/dummy-systemd.deb \
-    && dpkg -i /tmp/dummy-systemd.deb \
-    && rm -rf /tmp/dummy-systemd /tmp/dummy-systemd.deb
-
 # Kali original XFCE desktop + Kali default toolset + container/gateway tooling
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -212,7 +196,10 @@ COPY config/kasmvnc/kasmvnc.yaml /system-init/config/kasmvnc/kasmvnc.yaml
 COPY config/auth/login.html /system-init/config/auth/login.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN rm -f /etc/systemd/system/multi-user.target.wants/nginx.service /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service \
+RUN rm -rf /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants \
+        /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
+        /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
+        /etc/systemd/system/display-manager.service \
     && echo "v5.0.0-kali" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
