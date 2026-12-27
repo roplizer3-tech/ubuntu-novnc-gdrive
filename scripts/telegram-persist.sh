@@ -113,7 +113,7 @@ do_backup() {
       --exclude='./root/.npm' \
       --exclude='./root/.local/share/Trash' \
       --exclude='./var/lib/apt/lists' \
-      -I 'zstd -T0 -3' -cf "$tmp" -C "$PERSIST_DIR" .
+      -I 'zstd -T2 -3' -cf "$tmp" -C "$PERSIST_DIR" .
     tar_rc=$?
     set -e
   else
@@ -124,7 +124,7 @@ do_backup() {
     fi
     set +e
     tar --warning=no-file-changed --ignore-failed-read \
-      -I 'zstd -T0 -3' -cf "$tmp" \
+      -I 'zstd -T2 -3' -cf "$tmp" \
       --exclude='./etc/resolv.conf' \
       --exclude='./etc/hostname' \
       --exclude='./etc/hosts' \

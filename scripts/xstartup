@@ -49,6 +49,20 @@ xsetroot -solid "#0b0b12" || true
 mkdir -p /root/Desktop /root/Downloads /root/Templates /root/Public \
          /root/Documents /root/Music /root/Pictures /root/Videos 2>/dev/null || true
 
+# Disable X11 blanking/DPMS and the screensaver autostart: remote KasmVNC
+# sessions must never blank or lock the desktop while a client is away.
+xset s off || true
+xset -dpms || true
+mkdir -p /root/.config/autostart
+cat > /root/.config/autostart/xfce4-screensaver.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Xfce Screensaver
+Exec=xfce4-screensaver
+Hidden=true
+EOF
+chmod 644 /root/.config/autostart/xfce4-screensaver.desktop
+
 # Seed an unlocked default keyring for libsecret / Electron / Tauri apps
 mkdir -p /root/.local/share/keyrings
 if [ ! -f /root/.local/share/keyrings/default ]; then
@@ -65,12 +79,39 @@ EOF
   chmod 600 /root/.local/share/keyrings/default /root/.local/share/keyrings/Default_keyring.keyring
 fi
 
-# Launch the Kali XFCE desktop session (with unlocked keyring)
+# Launch the Kali XFCE desktop session (with unlocked keyring, no screen lock)
 exec dbus-launch --exit-with-session bash -c '
   export NO_AT_BRIDGE=1
   unset GTK_MODULES || true
   eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true
   printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true
   export GNOME_KEYRING_CONTROL
+
+  # Keep KasmVNC remote sessions awake (xfce4-screensaver + power manager + X).
+  xset s off >/dev/null 2>&1 || true
+  xset -dpms >/dev/null 2>&1 || true
+  xfconf-query -c xfce4-screensaver -p /saver/enabled -n -t bool -s false >/dev/null 2>&1 || true
+  xfconf-query -c xfce4-screensaver -p /lock/enabled -n -t bool -s false >/dev/null 2>&1 || true
+  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-enabled -n -t bool -s false >/dev/null 2>&1 || true
+  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/blank-on-ac -n -t int -s 0 >/dev/null 2>&1 || true
+  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-off -n -t int -s 0 >/dev/null 2>&1 || true
+  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-sleep -n -t int -s 0 >/dev/null 2>&1 || true
+
+  # Original Kali XFCE default wallpaper (KasmVNC RandR monitor is VNC-0; also
+  # cover generic monitor0 names for xfdesktop versions that use defaults).
+  KALI_WALLPAPER="/usr/share/backgrounds/kali-16x9/default"
+  if [ -e "$KALI_WALLPAPER" ]; then
+    for mon in monitorVNC-0 monitor0; do
+      for ws in 0 1 2 3; do
+        xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/last-image" -n -t string -s "$KALI_WALLPAPER" >/dev/null 2>&1 || true
+        xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true
+        xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-show" -n -t bool -s true >/dev/null 2>&1 || true
+      done
+      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-path" -n -t string -s "$KALI_WALLPAPER" >/dev/null 2>&1 || true
+      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true
+      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-show" -n -t bool -s true >/dev/null 2>&1 || true
+    done
+  fi
+
   exec startxfce4
 '

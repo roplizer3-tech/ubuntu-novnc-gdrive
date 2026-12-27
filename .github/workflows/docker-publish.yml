@@ -254,6 +254,13 @@ jobs:
             pgrep -x xfdesktop >/dev/null
             pgrep -x xfce4-session >/dev/null
             pgrep -f xfsettingsd >/dev/null
+            ! pgrep -f "/usr/bin/xfce4-screensaver" >/dev/null
+            DISPLAY=:1 xset q | grep -Eq "timeout:[[:space:]]+0"
+            wmpid=$(pgrep -x xfwm4 | head -n1)
+            DBUS_ADDR=$(tr "\0" "\n" < /proc/$wmpid/environ | grep "^DBUS_SESSION_BUS_ADDRESS=" | cut -d= -f2-)
+            [ -n "$DBUS_ADDR" ]
+            env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitorVNC-0/workspace0/last-image | grep -qi kali
+            env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitorVNC-0/workspace0/image-style | grep -q "^5$"
             DISPLAY=:1 scrot /tmp/ci-kasm.png
             [ -s /tmp/ci-kasm.png ]
             rm -f /tmp/ci-kasm.png

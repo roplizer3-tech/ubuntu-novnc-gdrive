@@ -196,7 +196,8 @@ COPY config/kasmvnc/kasmvnc.yaml /system-init/config/kasmvnc/kasmvnc.yaml
 COPY config/auth/login.html /system-init/config/auth/login.html
 COPY systemd/units/*.service /system-init/units/
 
-RUN rm -rf /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants \
+RUN rm -f /etc/xdg/autostart/xfce4-screensaver.desktop \
+    && rm -rf /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service \

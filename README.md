@@ -44,7 +44,7 @@ Secrets are written once at boot to `/run/secrets/*` (mode `600`) and removed fr
 
 ## Kali desktop highlights
 
-- Original **Kali XFCE** session (`startxfce4`, xfwm4, xfce4-panel, xfdesktop, xfsettingsd, Whisker menu, Thunar, QTerminal, xfce4-taskmanager, screenshooter, Kali themes and 2026 wallpapers).
+- Original **Kali XFCE** session (`startxfce4`, xfwm4, xfce4-panel, xfdesktop, xfsettingsd, Whisker menu, Thunar, QTerminal, xfce4-taskmanager, screenshooter, Kali themes and 2026 wallpapers). The Kali cubes wallpaper is applied explicitly for KasmVNC's `VNC-0` RandR monitor; screensaver/DPMS locking is disabled so KasmVNC sessions never blank or lock while away.
 - `kali-linux-default` security toolset installed from Kali Rolling; `kali-tweaks` available in terminal/menu.
 - English + Arabic keyboard layouts (`Alt+Shift` toggle), `autocutsel` clipboard bridge, unlocked default gnome-keyring for Secret Service apps.
 - On first Kali boot, previous managed Openbox/noVNC/Adwaita overrides are removed so Kali's original XFCE look is not overridden; user files stay intact.
