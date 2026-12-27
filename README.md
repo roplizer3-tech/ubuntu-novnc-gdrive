@@ -46,7 +46,7 @@ Secrets are written once at boot to `/run/secrets/telegram.env` (mode `600`) and
 | `Super+Left/Right/Up/Down` | Snap left/right, maximize, unmaximize |
 | `Alt+Tab`, `Alt+F4` | Window switcher, close window |
 
-Managed desktop configs are versioned (`/root/.config/.novnc-ui-version`, currently `v4.1`) and refreshed automatically on image upgrades while keeping user files in `/root` intact.
+Managed desktop configs are versioned (`/root/.config/.novnc-ui-version`, currently `v4.1.1`) and refreshed automatically on image upgrades while keeping user files in `/root` intact.
 
 ## VNC performance notes
 

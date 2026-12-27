@@ -1,0 +1,112 @@
+# ubuntu-novnc-gdrive — Development Roadmap (v4.x)
+
+Baseline release: **v4.1.1** (December 2026)
+Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
+
+## 1. What v4.1.x fixed (baseline)
+
+| Area | Before v4.1 | v4.1.1 |
+|---|---|---|
+| VNC lockouts | `-UseBlacklist=0` missing; a few aborted/wrong-password logins from the localhost websockify proxy blacklisted `127.0.0.1` and locked out every device | Blacklisting disabled (`-UseBlacklist=0`) |
+| Multi-device sessions | `-AlwaysShared=0 -DisconnectClients=1` kicked the other client (phone vs desktop) | `-AlwaysShared=1`, no client disconnects |
+| VNC encoding | 60 FPS, `CompareFB=0`, quality 6 / compression 2 | 30 FPS, `CompareFB=2`, quality 5 / compression 5 (overridable via env) |
+| noVNC delivery | noVNC 1.5.0 static files served through Python's single-threaded HTTP server by websockify | noVNC 1.7.0 static files served directly by Nginx with gzip + 24h cache; websockify only relays the WebSocket |
+| Nginx workers | `worker_processes auto` → 11 processes in a 2-vCPU/2 GB container | `worker_processes 1` → 1 master + 1 worker |
+| Boot errors | Distro `nginx.service` (restored from old `/etc`) tried to bind `:6080` at every boot and logged `Address already in use`; host-only `e2scrub_reap.service` ran pointlessly | Both units removed at build time and on every boot |
+| Desktop warnings | GTK AT-SPI warning spam in `/var/log/desktop-shell.log` | `NO_AT_BRIDGE=1` + `GTK_MODULES` unset in the session |
+
+Measured on `ubuntu-desk-4` (v4.1, cgroup limits `cpu.max=200000 100000`, `memory.max=2 GiB`):
+
+- ~34 tasks idle; working set (anon) ~113 MB; `memory.current` ~763 MB is mostly reclaimable page cache (620 MB file cache, 179 MB slab).
+- `nproc` inside a plain non-login `run_command` still shows the host's 10 CPUs; the login shell uses the cgroup-aware `LD_PRELOAD` wrapper (`nproc` → 2).
+- `/proc/loadavg` and `free` in a non-wrapped shell are host-wide and include host steal; they do **not** represent container usage. Use cgroup `cpu.stat`, `memory.stat`, `memory.current`, and `pids.current` for real measurements.
+- Telegram backup archives are ~362 MB (`~346 MB` compressed `.tar.zst`); the container's `/usr` is ~1.3 GB.
+- Cold rebuild/restore to healthy HTTP 302 takes ~2.3–2.5 minutes; most of that is restore + overlay copy-up while replacing `/usr`.
+
+## 2. Goals and success metrics
+
+| Metric | v4.1.1 baseline | Target |
+|---|---|---|
+| Idle CPU inside cgroup | near 0% (host contention visible as steal) | < 2% average over 1 hour |
+| Working set (anon) | ~113 MB | < 180 MB, no leaks over 24 h |
+| Nginx processes | 2 | 2 (never scales with host CPUs) |
+| VNC lockout after 5+ aborted logins | none | none (CI-tested) |
+| Two simultaneous clients | shared session | both stay connected (CI-tested) |
+| Boot/restore to healthy noVNC | ~140 s, 502 during restore | < 45 s warm, < 15 s HTTP maintenance page |
+| Backup archive size | ~346 MB | < 180 MB compressed |
+| Backup duration | ~1–2 min (network dependent) | < 60 s typical |
+| Unexpected service restarts | 0 | 0 over 7-day soak |
+| CI coverage | smoke + round-trip | + RFB/WebSocket auth/concurrency, perf budget, restore-time gate |
+
+## 3. Priorities and releases
+
+### P0 — Verify and harden v4.1.x (now, 0–2 weeks)
+
+1. **Soak test all three apps:** leave idle 24–72 h; sample cgroup `cpu.stat`, `memory.stat`, process count, restart count, backup success.
+2. **Real-client acceptance:** phone + desktop connected for 15+ min; 5 wrong passwords then correct login; close/reopen tabs mid-login; Tailscale Funnel and direct Tailscale URL.
+3. **Backup + restore drill:** run `backup-now` on each app, confirm Telegram upload and retention, then rebuild one app and verify user files, installed Node/Python packages, and configs survive.
+4. **CI regression tests (highest-value additions):**
+   - Minimal Python RFB client over the WebSocket proxy: authenticate, request a framebuffer update, verify pixels; repeat with 5 bad auth attempts and confirm the next valid login still works; run two clients concurrently and confirm both receive updates.
+   - Assert `nginx.service`/`e2scrub_reap.service` stay disabled and no log files appear for them.
+5. **Log hygiene:** rotate/cap `/var/log/systemd-user/*.log`, `/var/log/nginx/*.log`, `/var/log/desktop-shell.log`; buffer or disable noisy access logging; short Nginx `server_tokens off`.
+
+**Exit criteria:** all checks green on three apps, no lockout/kick errors observed, no errors in logs after boot, backups uploaded.
+
+### P1 — v4.2.0: fast boot/restore + persistence v2 (2–4 weeks)
+
+**Problem:** every boot restores a ~346 MB archive and does `mv /usr /usr.bak`, which forces overlay copy-up of the 1.3 GB `/usr`; this is the dominant cost and causes minutes of 502.
+
+1. **Eliminate the `/usr` rename copy-up.**
+   - Preferred: build the image with `/usr` already living at the persistent path (e.g. bake `/persist/usr` + `/usr -> /persist/usr` symlink in the final image stage), so boot only extracts new data into the persistent directory and never renames the overlay directory. Prototype on a branch and measure before committing.
+   - Fallback: split backup into a **base `/usr` archive** (uploaded only when image version/package state changes) and a small **user/system archive** (`/root`, `/home`, `/opt`, `/etc`, `/var/lib/dpkg`, `/var/lib/apt`, `/var/lib/tailscale`), restoring only the changed parts.
+2. **Streaming restore:** pipe the Telegram download directly into `zstd -d | tar -x` instead of downloading to `/tmp`, extracting to `/persist`, then moving files. Add SHA-256 manifest + atomic swap/rollback on failure.
+3. **Maintenance page during boot:** tiny Nginx (or built-in `nc`/Python response) serving `503` + auto-refresh page while restoring, so users never see a raw 502.
+4. **Backup v2:**
+   - Exclude `/usr/share/doc`, `/usr/share/man`, `/usr/share/locale`, and other regenerable data; tune `zstd` level/threads.
+   - Skip upload when nothing changed (state hash); retry with exponential backoff; confirm message id after upload; retention cleanup only after verification.
+   - Keep secrets out of archives; add archive-level encryption (opt-in `BACKUP_PASSPHRASE`, age/GPG) with a documented recovery warning.
+5. **System simulation hardening (same release):**
+   - Add commonly expected `systemctl` verbs (`try-restart`, `reload-or-restart`, `is-failed`, `mask/unmask`) and JSON output for `sys-status --json` / health checks.
+   - Watchdog: HTTP/port readiness probes for `gateway-nginx` and `novnc`, memory guard for pcmanfm/tint2, optional Telegram alert on repeated restarts.
+   - Audit installed packages and remove unused defaults; verify `/etc/profile.d/cproc-isolation.sh` is loaded by interactive shells.
+
+**Exit criteria:** warm restore < 45 s, archive < 180 MB, no 502 gap > 5 s, three consecutive restore drills pass, idle anon memory unchanged or lower.
+
+### P2 — v4.3.0: lightweight Control Center + security (3–6 weeks)
+
+1. **Desktop Control Center** (GTK/Tk or rofi-driven scripts, no Electron):
+   - Status: cgroup CPU/RAM, services, backup last/next, Tailscale URL.
+   - Actions: backup now, restart service, view logs, connection diagnostics.
+   - VNC presets: quality/compression/FPS presets (Balanced/Slow link/Sharp), persisted via env or runtime config; show current noVNC URL.
+2. **UX polish:** rofi powermenu, desktop context menu, Arabic/English keyboard indicator docs, touch/mobile viewport check (360×640), clipboard behavior verified, consistent dark theme for rofi/apps.
+3. **Security hardening:**
+   - Nginx: `server_tokens off`, block dotfile/scanner paths (`/.env`, `/.git`, etc.) before disk lookup, rate-limit login/WebSocket endpoint, security headers; keep VNC bound to `127.0.0.1`.
+   - Versioned GHCR tags (`v4.x.y`, `sha-…`) besides `latest`; SBOM + provenance; Trivy/Grype scan in CI; dependency update cadence for noVNC/TigerVNC/base packages.
+   - `telegram-setup` helper to validate session/chat; support channels created by another admin since account `roplizeramr` still cannot create channels; keep `TELEGRAM_CHAT=me` fallback.
+4. **Backup encryption rollout:** opt-in first, verify restore on a test app before enabling on all three.
+
+**Exit criteria:** Control Center opens < 1 s and adds < 15 MB RSS idle; no high/critical fixable CVEs; encrypted archive restores cleanly; scanner probes return 404 with no disk error logs.
+
+### P3 — v4.4.0: CI/CD, observability, long-term maintenance
+
+1. **CI gates:** full smoke suite + RFB concurrency/auth tests + VNC frame-update latency budget (local synthetic typing) + restore-time gate + image-size gate + `shellcheck`/`python -m py_compile`/YAML lint/`nginx -t`.
+2. **Release process:** versioned tags, changelog, deploy one app first (canary), health gate, then remaining apps; documented rollback to previous tag.
+3. **Structured local observability:** JSON events/metrics in `/run` or `/var/log` (no external telemetry), `sys-status --json`, backup duration/size history, restart counters.
+4. **Quarterly restore drill:** rebuild a spare/one app from Telegram archive, verify markers and user data.
+
+## 4. Risks and decisions
+
+- **Host contention is outside the container.** The v4.1 probe showed host load ~15 and ~22% CPU steal; cgroup usage is tiny. If latency remains high while container CPU is idle, the lever is CranL region/plan, not more container tuning.
+- **Pre-linked `/usr`** is the largest potential speedup but touches image build and restore semantics; do it on a branch with an explicit rollback path. Fallback is the split archive.
+- **Encryption key loss = unrecoverable backup.** Keep it opt-in and require a test restore before enabling.
+- **Telegram channel creation is account-restricted**, not an app bug. Do not block release on it; `Saved Messages` works, and a channel can be supplied later via `TELEGRAM_CHAT`.
+- **Platform app status is unreliable** (`done` while still restoring, `deploying` after completion). Always verify with `check_app_health` plus in-container version/process checks, and trigger `rebuild` if a deploy stays stuck.
+
+## 5. Release checklist (every version)
+
+1. CI green on `main`.
+2. Bump `/system-init/.image_version` + README + CI expectations together.
+3. Deploy canary app, wait for restore, verify version, HTTP 302 → noVNC v17, gzip/cache headers, nginx worker count, Xvnc flags, all 7 services active.
+4. Connect with real noVNC client, verify two-device shared session and aborted-login recovery.
+5. `backup-now` + `backup-status`, verify Telegram message size/caption and retention.
+6. Roll out remaining apps; repeat checks; record cgroup metrics.

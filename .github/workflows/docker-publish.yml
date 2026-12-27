@@ -103,7 +103,7 @@ jobs:
             grep -q "novnc-dark.png" /root/.config/pcmanfm/LXDE/desktop-items-0.conf
             grep -q "Inter" /root/.config/tint2/tint2rc
             grep -q "scrot" /root/.config/openbox/rc.xml
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.1" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.1.1" ]
             backup-status | grep -q "Backups kept"
             test -f /root/.config/lxterminal/lxterminal.conf
             test -f /root/.config/gtk-4.0/settings.ini
@@ -383,7 +383,7 @@ jobs:
           docker exec ci-test-restore python3 --version | grep -q 'Python 3\.15'
           docker exec ci-test-restore bash -c '
             set -e
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.1" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v4.1.1" ]
             grep -q "Novnc-Dark" /root/.config/openbox/rc.xml
             test -s /system-init/config/wallpaper/novnc-dark.png
           '
