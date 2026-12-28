@@ -113,6 +113,20 @@ RUN curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
     && rm -rf /var/lib/apt/lists/* \
     && (/usr/bin/kasmvncserver -h >/dev/null 2>&1 || true)
 
+# Force the lightweight image path for CPU-only 2-vCPU containers:
+# - software H.265/HEVC video streaming caused ~4 FPS stutter; pin stream mode
+#   to JPEG/WEBP in the browser bundle as well (server config sets codec: none)
+# - disable client WebP encoding by default/forced so the server uses JPEG
+#   instead of expensive software WebP on every changed rectangle
+RUN UIJS="$(ls /usr/share/kasmvnc/www/assets/ui-*.js | head -n1)" \
+    && sed -i \
+      -e 's|o\.initSetting("enable_webp",!0)|o.forceSetting("enable_webp",!1)|g' \
+      -e 's|o\.initSetting("enable_webp",!1)|o.forceSetting("enable_webp",!1)|g' \
+      -e 's|o\.initSetting(_t\.STREAM_MODE,Ee\.pseudoEncodingStreamingModeJpegWebp)|o.forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|g' \
+      "$UIJS" \
+    && grep -q 'forceSetting("enable_webp",!1)' "$UIJS" \
+    && grep -q 'forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)' "$UIJS"
+
 # Latest Node.js LTS (pinned + checksum-verified)
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -201,7 +215,7 @@ RUN rm -f /etc/xdg/autostart/xfce4-screensaver.desktop \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service \
-    && echo "v5.0.0-kali" > /system-init/.image_version \
+    && echo "v5.0.1-kali" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \

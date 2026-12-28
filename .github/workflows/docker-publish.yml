@@ -34,7 +34,7 @@ jobs:
           load: true
           tags: test-ubuntu-novnc:ci
 
-      - name: "Run CI Smoke Tests (v5.0.0-kali - latest Kali Rolling + original XFCE + kali-linux-default tools, KasmVNC, multipart Telegram backup, legacy Ubuntu migration)"
+      - name: "Run CI Smoke Tests (v5.0.1-kali - latest Kali Rolling + original XFCE + kali-linux-default tools, KasmVNC, multipart Telegram backup, legacy Ubuntu migration)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-telegram
@@ -157,7 +157,10 @@ jobs:
             test -f /system-init/config/auth/login.html
             test -f /system-init/scripts/desktop-probe.py
             test ! -e /system-init/novnc
-            [ "$(cat /system-init/.image_version)" = "v5.0.0-kali" ]
+            grep -q "codec: none" /system-init/config/kasmvnc/kasmvnc.yaml
+            grep -q "forceSetting(\"enable_webp\",!1)" /usr/share/kasmvnc/www/assets/ui-*.js
+            grep -q "forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" /usr/share/kasmvnc/www/assets/ui-*.js
+            [ "$(cat /system-init/.image_version)" = "v5.0.1-kali" ]
           '
 
           echo "Checking simulated systemd suite..."
@@ -173,7 +176,7 @@ jobs:
           docker exec ci-test sys-status >/dev/null
           SYS_STATUS_OUT=$(docker exec ci-test sys-status)
           echo "$SYS_STATUS_OUT" | grep -q "Telegram Backup"
-          echo "$SYS_STATUS_OUT" | grep -q "v5.0.0-kali"
+          echo "$SYS_STATUS_OUT" | grep -q "v5.0.1-kali"
           echo "$SYS_STATUS_OUT" | grep -q "Kali"
           echo "$SYS_STATUS_OUT" | grep -q "Node.js"
           docker exec ci-test python3 -c "import telethon, cryptg"
@@ -261,10 +264,14 @@ jobs:
             [ -n "$DBUS_ADDR" ]
             env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitorVNC-0/workspace0/last-image | grep -qi kali
             env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitorVNC-0/workspace0/image-style | grep -q "^5$"
+            env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfwm4 -p /general/use_compositing | grep -q "false"
+            grep -q "codec: none" /root/.vnc/kasmvnc.yaml
+            test ! -e /root/Desktop/files.desktop
+            test ! -e /root/Desktop/terminal.desktop
             DISPLAY=:1 scrot /tmp/ci-kasm.png
             [ -s /tmp/ci-kasm.png ]
             rm -f /tmp/ci-kasm.png
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.0-kali" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.1-kali" ]
           '
           echo "Kali XFCE desktop rendering verified"
 
@@ -510,7 +517,7 @@ jobs:
             done
             pgrep -x xfwm4 >/dev/null
             pgrep -x xfce4-panel >/dev/null
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.0-kali" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.1-kali" ]
             grep -q "^ID=kali" /etc/os-release
             test -x /usr/bin/kasmvncserver
             command -v nmap >/dev/null
@@ -587,7 +594,7 @@ jobs:
             done
             pgrep -x xfwm4 >/dev/null
             pgrep -x xfce4-panel >/dev/null
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.0-kali" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.1-kali" ]
             command -v nmap >/dev/null
             command -v msfconsole >/dev/null
           '
@@ -598,7 +605,7 @@ jobs:
           echo "$LEGACY_PROBE" | grep -q '"ok": true'
           echo "Legacy Ubuntu -> Kali migration OK"
 
-          echo "All v5.0.0-kali CI smoke tests passed!"
+          echo "All v5.0.1-kali CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

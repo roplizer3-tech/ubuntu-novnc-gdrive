@@ -26,11 +26,18 @@ fi
 # from the old Openbox/Adwaita set so Kali XFCE's original theme, panel, menu
 # and wallpaper defaults apply. User files in /root are left intact.
 UI_STAMP="/root/.config/.novnc-ui-version"
-UI_VERSION="v5.0.0-kali"
+UI_VERSION="v5.0.1-kali"
 if [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$UI_VERSION" ]; then
   rm -rf /root/.config/openbox /root/.config/tint2 /root/.config/pcmanfm \
          /root/.config/libfm /root/.config/rofi /root/.config/lxterminal
   rm -f /root/.config/gtk-3.0/settings.ini /root/.config/gtk-4.0/settings.ini /root/.gtkrc-2.0
+  # Old managed launchers from the Openbox/noVNC image point at pcmanfm/rofi/
+  # lxterminal which are not installed on Kali; remove them (Kali apps live in
+  # the Whisker menu). User-created .desktop files are untouched.
+  rm -f /root/Desktop/files.desktop /root/Desktop/terminal.desktop \
+        /root/Desktop/port-router.desktop /root/Desktop/backup-now.desktop \
+        /root/Desktop/sys-status.desktop /root/Desktop/htop.desktop \
+        /root/Desktop/apps.desktop
   printf '%s\n' "$UI_VERSION" > "$UI_STAMP"
   chmod 644 "$UI_STAMP"
 fi
@@ -92,6 +99,8 @@ exec dbus-launch --exit-with-session bash -c '
   xset -dpms >/dev/null 2>&1 || true
   xfconf-query -c xfce4-screensaver -p /saver/enabled -n -t bool -s false >/dev/null 2>&1 || true
   xfconf-query -c xfce4-screensaver -p /lock/enabled -n -t bool -s false >/dev/null 2>&1 || true
+  # Software compositing in xfwm4 wastes CPU on a 2-vCPU KasmVNC container.
+  xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false >/dev/null 2>&1 || true
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-enabled -n -t bool -s false >/dev/null 2>&1 || true
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/blank-on-ac -n -t int -s 0 >/dev/null 2>&1 || true
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-off -n -t int -s 0 >/dev/null 2>&1 || true

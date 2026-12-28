@@ -45,9 +45,9 @@ encoding:
   max_frame_rate: __VNC_FPS__
   compare_framebuffer: auto
   rect_encoding_mode:
-    min_quality: 5
-    max_quality: 8
-    consider_lossless_quality: 10
+    min_quality: 4
+    max_quality: 7
+    consider_lossless_quality: 8
     rectangle_compress_threads: auto
   video_encoding_mode:
     jpeg_quality: -1
@@ -63,7 +63,14 @@ encoding:
     logging:
       level: off
     scaling_algorithm: progressive_bilinear
-    webp_encoding_time: 30
+    webp_encoding_time: 10
+  # CPU-only 2-vCPU containers cannot software-encode H.265/HEVC (it caused
+  # ~4 FPS stutter). "none" maps to the unavailable encoder, so no video
+  # streaming pseudo-encodings are advertised and clients stay on JPEG/WebP.
+  video_streaming_mode:
+    codec: none
+    quality: 26
+    gop: 24
   hextile_improved_compression: true
 
 runtime_configuration:

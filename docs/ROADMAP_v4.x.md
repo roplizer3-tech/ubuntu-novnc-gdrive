@@ -1,6 +1,6 @@
 # ubuntu-novnc-gdrive — Development Roadmap (v4.x)
 
-Baseline release: **v5.0.0-kali** (December 2026)
+Baseline release: **v5.0.1-kali** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
 ## 0. v5.0.0-kali — Kali Linux Rolling + original XFCE (delivered)
@@ -11,6 +11,13 @@ Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in proje
 - Legacy Ubuntu v4.x snapshots migrate automatically: `/root`, `/home`, `/opt` and Tailscale state are kept; stale Ubuntu `/usr`, `/etc`, dpkg/apt and Openbox/noVNC configs are discarded for a clean Kali base.
 - **Multipart Telegram backups:** archives larger than `BACKUP_PART_BYTES` (default 1.8 GiB) split into ordered parts under one `gid`; retention is group-aware; restore concatenates parts. Full Kali archive is ~3.2 GB compressed (2 parts) and still fits Telegram's 2 GB per-file limit.
 - Tradeoff: cold restore of the full Kali archive takes ~15–25 minutes (download + extract + overlay `/usr` switch); optimizing this is the top remaining roadmap item.
+
+## 0a. v5.0.1-kali — VNC performance fix + original desktop polish (delivered)
+
+- Live KasmVNC negotiated **software H.265/HEVC** (`-1032`) on the CPU-only 2-vCPU container, causing ~4 FPS stutter and heavy server CPU from libx265.
+- Server config now sets `encoding.video_streaming_mode.codec: none` (no video-streaming pseudo-encodings advertised); KasmVNC web bundle is patched to force stream mode **JPEG/WEBP (Images)** and force **WebP off** so rectangles are encoded as JPEG only; `webp_encoding_time` lowered to 10 and JPEG quality range 4–7.
+- XFCE software compositing is disabled; old Openbox/noVNC desktop launchers pointing at missing pcmanfm/rofi/lxterminal are removed on first boot.
+- CI asserts the rendered config has `codec: none`, the JS bundle forces WebP off + stream mode JPEG/WEBP, compositing is off, launchers are gone, and all pents/tools still pass.
 
 ## 0b. v4.2.0 — KasmVNC web desktop + direct clipboard (delivered)
 
