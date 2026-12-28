@@ -1,9 +1,18 @@
 # ubuntu-novnc-gdrive — Development Roadmap (v4.x)
 
-Baseline release: **v4.2.0** (December 2026)
+Baseline release: **v5.0.0-kali** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
-## 0. v4.2.0 — KasmVNC web desktop + direct clipboard (delivered)
+## 0. v5.0.0-kali — Kali Linux Rolling + original XFCE (delivered)
+
+- Base switched from Ubuntu 24.04 to **Kali Linux Rolling** (`kalilinux/kali-rolling`, `apt full-upgrade` at build), latest packages at build time.
+- Original **Kali XFCE** desktop (`kali-desktop-xfce`, `Kali-Dark`, `Flat-Remix-Blue-Dark`, Kali panel/Whisker menu, `kali-wallpapers-2026`) and the **kali-linux-default** toolset (nmap, Metasploit, sqlmap, hydra, hashcat, aircrack-ng, gobuster, dirb, nikto, wpscan, exploitdb/searchsploit, Burp Suite, Wireshark, etc.). KasmVNC 1.5.2 official Kali package retained.
+- Original Kali cubes wallpaper is applied explicitly for KasmVNC's `VNC-0` monitor; XFCE screensaver and DPMS locking are disabled so remote sessions never blank or lock.
+- Legacy Ubuntu v4.x snapshots migrate automatically: `/root`, `/home`, `/opt` and Tailscale state are kept; stale Ubuntu `/usr`, `/etc`, dpkg/apt and Openbox/noVNC configs are discarded for a clean Kali base.
+- **Multipart Telegram backups:** archives larger than `BACKUP_PART_BYTES` (default 1.8 GiB) split into ordered parts under one `gid`; retention is group-aware; restore concatenates parts. Full Kali archive is ~3.2 GB compressed (2 parts) and still fits Telegram's 2 GB per-file limit.
+- Tradeoff: cold restore of the full Kali archive takes ~15–25 minutes (download + extract + overlay `/usr` switch); optimizing this is the top remaining roadmap item.
+
+## 0b. v4.2.0 — KasmVNC web desktop + direct clipboard (delivered)
 
 v4.1.x fixed connection errors on TigerVNC + noVNC but web VNC still felt slow on high-latency links and had no reliable text clipboard sync. **v4.2.0 replaces TigerVNC + noVNC + websockify with KasmVNC 1.5.2**:
 
