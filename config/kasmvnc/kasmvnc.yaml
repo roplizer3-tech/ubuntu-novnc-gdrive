@@ -74,7 +74,10 @@ encoding:
   hextile_improved_compression: true
 
 runtime_configuration:
-  allow_client_to_override_kasm_server_settings: true
+  # Keep the server's CPU-friendly settings authoritative: a stale browser tab
+  # asking for software HEVC/WebP or a wider dynamic-quality range is ignored.
+  # Standard VNC quality/compression sliders still work.
+  allow_client_to_override_kasm_server_settings: false
   allow_override_standard_vnc_server_settings: true
 
 data_loss_prevention:

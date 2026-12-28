@@ -118,6 +118,14 @@ if [ "$SAME_FS" = "true" ]; then
     if [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
       echo "[entrypoint] Upgrading /persist/usr to ${IMAGE_VER} (non-destructive)..."
       cp -a --update=none /usr/. /persist/usr/
+      # --update=none keeps existing snapshot files, so a new image's patched
+      # KasmVNC web client bundle would be shadowed by the old snapshot copy.
+      # KasmVNC web assets are small and version-coupled; refresh them whole.
+      if [ -d /usr/share/kasmvnc/www ] && [ -d /persist/usr/share/kasmvnc/www ]; then
+        echo "[entrypoint] Refreshing persisted KasmVNC web client assets..."
+        rm -rf /persist/usr/share/kasmvnc/www
+        cp -a /usr/share/kasmvnc/www /persist/usr/share/kasmvnc/www
+      fi
     fi
     mv /usr /usr.bak
     /persist/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
@@ -152,6 +160,11 @@ else
   elif [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
     echo "[entrypoint] Upgrading /persist/usr to ${IMAGE_VER} (non-destructive)..."
     cp -a --update=none /usr/. /persist/usr/
+    if [ -d /usr/share/kasmvnc/www ] && [ -d /persist/usr/share/kasmvnc/www ]; then
+      echo "[entrypoint] Refreshing persisted KasmVNC web client assets..."
+      rm -rf /persist/usr/share/kasmvnc/www
+      cp -a /usr/share/kasmvnc/www /persist/usr/share/kasmvnc/www
+    fi
     echo "$IMAGE_VER" > /persist/.image_version
   fi
 

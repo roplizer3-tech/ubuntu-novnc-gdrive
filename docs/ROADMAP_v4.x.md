@@ -15,9 +15,10 @@ Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in proje
 ## 0a. v5.0.1-kali — VNC performance fix + original desktop polish (delivered)
 
 - Live KasmVNC negotiated **software H.265/HEVC** (`-1032`) on the CPU-only 2-vCPU container, causing ~4 FPS stutter and heavy server CPU from libx265.
-- Server config now sets `encoding.video_streaming_mode.codec: none` (no video-streaming pseudo-encodings advertised); KasmVNC web bundle is patched to force stream mode **JPEG/WEBP (Images)** and force **WebP off** so rectangles are encoded as JPEG only; `webp_encoding_time` lowered to 10 and JPEG quality range 4–7.
+- Server config now sets `encoding.video_streaming_mode.codec: none` (no video-streaming pseudo-encodings advertised) and `allow_client_to_override_kasm_server_settings: false` so stale browser tabs cannot re-enable HEVC/WebP or widen quality; KasmVNC web bundle is patched to force stream mode **JPEG/WEBP (Images)** and force **WebP off** so rectangles are encoded as JPEG only; `webp_encoding_time` lowered to 10 and JPEG quality range 4–7.
+- Since Telegram snapshots restore `/usr` with `--update=none` (old snapshot files win), the promoted `/persist/usr/share/kasmvnc/www` is refreshed from the new image on version change and `fix-desktop-runtime.sh` re-applies the web bundle patch on every boot/start.
 - XFCE software compositing is disabled; old Openbox/noVNC desktop launchers pointing at missing pcmanfm/rofi/lxterminal are removed on first boot.
-- CI asserts the rendered config has `codec: none`, the JS bundle forces WebP off + stream mode JPEG/WEBP, compositing is off, launchers are gone, and all pents/tools still pass.
+- CI asserts the rendered config has `codec: none` + no client Kasm overrides, the JS bundle forces WebP off + stream mode JPEG/WEBP (including upgrade from a simulated v5.0.0 snapshot with an unpatched bundle), compositing is off, launchers are gone, and all pents/tools still pass.
 
 ## 0b. v4.2.0 — KasmVNC web desktop + direct clipboard (delivered)
 

@@ -158,6 +158,7 @@ jobs:
             test -f /system-init/scripts/desktop-probe.py
             test ! -e /system-init/novnc
             grep -q "codec: none" /system-init/config/kasmvnc/kasmvnc.yaml
+            grep -q "allow_client_to_override_kasm_server_settings: false" /system-init/config/kasmvnc/kasmvnc.yaml
             grep -q "forceSetting(\"enable_webp\",!1)" /usr/share/kasmvnc/www/assets/ui-*.js
             grep -q "forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" /usr/share/kasmvnc/www/assets/ui-*.js
             [ "$(cat /system-init/.image_version)" = "v5.0.1-kali" ]
@@ -229,6 +230,25 @@ jobs:
             [ "$(readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
             [ "$(readlink -f /usr/bin/vncpasswd)" = "/usr/bin/kasmvncpasswd" ]
             rm -f /tmp/Xvnc.alt
+          '
+          echo "Checking upgrade resilience: stale unpatched KasmVNC web bundle is re-patched..."
+          docker exec ci-test bash -c '
+            set -e
+            JS=$(ls /usr/share/kasmvnc/www/assets/ui-*.js | head -n1)
+            cp "$JS" /tmp/ui.patched.js
+            sed -i \
+              -e "s|o.forceSetting(\"enable_webp\",!1)|o.initSetting(\"enable_webp\",!0)|g" \
+              -e "s|o.forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|o.initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|g" \
+              "$JS"
+            grep -q "initSetting(\"enable_webp\",!0)" "$JS"
+            grep -q "initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" "$JS"
+            /system-init/scripts/fix-desktop-runtime.sh
+            grep -q "forceSetting(\"enable_webp\",!1)" "$JS"
+            ! grep -q "initSetting(\"enable_webp\"" "$JS"
+            grep -q "forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" "$JS"
+            ! grep -q "initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" "$JS"
+            cp /tmp/ui.patched.js "$JS"
+            rm -f /tmp/ui.patched.js
           '
 
           echo "Checking end-to-end KasmVNC login -> asset -> WebSocket probe..."
@@ -461,7 +481,22 @@ jobs:
 
           echo "Checking backup-now and multipart archive contents..."
           rm -f /tmp/ci-telegram/ci-test.tar.zst /tmp/ci-telegram/ci-test.tar.zst.part*
-          docker exec ci-test bash -c 'echo "ci_persist_ok" > /root/ci_ok.txt && backup-now'
+          docker exec ci-test bash -c '
+            set -e
+            echo "ci_persist_ok" > /root/ci_ok.txt
+            # Simulate a v5.0.0 snapshot before archiving: old per-user UI stamp
+            # and the stock (unpatched) KasmVNC web bundle under persisted /usr.
+            echo "v5.0.0-kali" > /root/.config/.novnc-ui-version
+            echo "v5.0.0-kali" > /run/persist-meta/.image_version
+            JS=$(ls /usr/share/kasmvnc/www/assets/ui-*.js | head -n1)
+            sed -i \
+              -e "s|o.forceSetting(\"enable_webp\",!1)|o.initSetting(\"enable_webp\",!0)|g" \
+              -e "s|o.forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|o.initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|g" \
+              "$JS"
+            ! grep -q "forceSetting(\"enable_webp\",!1)" "$JS"
+            grep -q "initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" "$JS"
+            backup-now
+          '
           PART_FILES=(/tmp/ci-telegram/ci-test.tar.zst.part*)
           [ -e "${PART_FILES[0]}" ]
           PART_COUNT="${#PART_FILES[@]}"
@@ -522,6 +557,12 @@ jobs:
             test -x /usr/bin/kasmvncserver
             command -v nmap >/dev/null
             command -v msfconsole >/dev/null
+            grep -q "forceSetting(\"enable_webp\",!1)" /usr/share/kasmvnc/www/assets/ui-*.js
+            grep -q "forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" /usr/share/kasmvnc/www/assets/ui-*.js
+            ! grep -q "initSetting(\"enable_webp\"" /usr/share/kasmvnc/www/assets/ui-*.js
+            grep -q "codec: none" /root/.vnc/kasmvnc.yaml
+            grep -q "allow_client_to_override_kasm_server_settings: false" /root/.vnc/kasmvnc.yaml
+            test ! -e /root/Desktop/files.desktop
           '
 
           for d in /root /usr /home /opt /var/lib/apt /var/lib/dpkg /var/lib/tailscale; do
