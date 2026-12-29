@@ -211,10 +211,14 @@ jobs:
           docker exec ci-test pgrep -x Xvfb >/dev/null
           docker exec ci-test pgrep -x vdesk-agent >/dev/null
           docker exec ci-test pgrep -f "/system-init/scripts/start-vdesk.sh" >/dev/null
-          docker exec ci-test bash -c '! pgrep -x Xvnc >/dev/null && ! pgrep -f kasmvnc >/dev/null'
+          docker exec ci-test bash -c '! pgrep -x Xvnc >/dev/null && ! pgrep -f "[k]asmvnc" >/dev/null'
           docker exec ci-test ss -ltn | grep -q "127.0.0.1:6090"
           docker exec ci-test ss -ltn | grep -q "127.0.0.1:6084"
           docker exec ci-test bash -c 'ss -ltn | grep ":6090 " | grep -vq "127.0.0.1:6090"' && { echo "ERROR: vdesk-agent is not loopback-only"; exit 1; } || true
+          for i in $(seq 1 60); do
+            if docker exec ci-test curl -sf http://127.0.0.1:6090/healthz >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
           HEALTH=$(docker exec ci-test curl -sf http://127.0.0.1:6090/healthz)
           echo "vdesk health: $HEALTH"
           echo "$HEALTH" | grep -q '"ok":true'
