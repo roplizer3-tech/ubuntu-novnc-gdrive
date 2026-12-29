@@ -434,8 +434,10 @@ typedef struct {
     int kmap_per;
     int kmap_count;
     int64_t kmap_at_ms;
-    KeyCode spare_kc;
-    KeySym spare_sym;
+    KeyCode spare_kcs[16];
+    KeySym spare_syms[16];
+    int nspare;
+    int spare_next;
     bool kdown[256];
     bool ksynth_shift[256];
     bool shift_client_down;
@@ -1174,6 +1176,8 @@ static bool x_init(agent_t *a, const char *display_name)
         logmsg("unsupported X image format: bpp=%d byte_order=%d", a->img->bits_per_pixel, a->img->byte_order);
         return false;
     }
+    logmsg("capture buffer ready: %s, %dx%d stride=%d", a->use_shm ? "XShm" : "XGetImage", a->width, a->height,
+           a->img->bytes_per_line);
 
     int err_base = 0;
     if (XDamageQueryExtension(a->dpy, &a->damage_ev_base, &err_base)) {
@@ -1195,6 +1199,7 @@ static bool x_init(agent_t *a, const char *display_name)
         logmsg("XFixes cursor images unavailable; client falls back to its local pointer");
 
     XSync(a->dpy, False);
+    logmsg("X extensions: DAMAGE=%s XFIXES=%s", a->have_damage ? "yes" : "no", a->have_fixes ? "yes" : "no");
     a->cursor_x = -1;
     a->cursor_y = -1;
     return true;
@@ -1275,6 +1280,15 @@ static void kmap_load(agent_t *a)
     a->kmap_at_ms = now_ms();
 }
 
+static bool is_spare_kc(agent_t *a, int kc)
+{
+    for (int i = 0; i < a->nspare; i++) {
+        if ((int)a->spare_kcs[i] == kc)
+            return true;
+    }
+    return false;
+}
+
 static bool kmap_find(agent_t *a, KeySym sym, KeyCode *kc_out, int *level_out)
 {
     if (!a->kmap || sym == NoSymbol)
@@ -1282,7 +1296,7 @@ static bool kmap_find(agent_t *a, KeySym sym, KeyCode *kc_out, int *level_out)
     int lim = a->kmap_per < 2 ? a->kmap_per : 2;
     for (int i = 0; i < a->kmap_count; i++) {
         int kc = i + 8;
-        if (kc == (int)a->spare_kc)
+        if (is_spare_kc(a, kc))
             continue;
         const KeySym *syms = a->kmap + (size_t)i * (size_t)a->kmap_per;
         for (int l = 0; l < lim; l++) {
@@ -1296,14 +1310,20 @@ static bool kmap_find(agent_t *a, KeySym sym, KeyCode *kc_out, int *level_out)
     return false;
 }
 
-static KeyCode find_spare_kc(agent_t *a)
+/*
+ * Unicode / unmapped-keysym injection. A pool of unused keycodes is rotated so
+ * each keycode keeps its temporary Unicode keysym for many more key events;
+ * re-mapping a single keycode for every character races with the focused
+ * client's keycode->text translation (events are translated when the client
+ * processes them, which can be after the next request already changed the map).
+ */
+static void ensure_spare_pool(agent_t *a)
 {
-    if (a->spare_kc)
-        return a->spare_kc;
-    if (!a->kmap)
-        return 0;
+    if (a->nspare > 0 || !a->kmap)
+        return;
     int lim = a->kmap_per < 2 ? a->kmap_per : 2;
-    for (int kc = 255; kc >= 8; kc--) {
+    int count = 0;
+    for (int kc = 255; kc >= 8 && count < 12; kc--) {
         int idx = kc - 8;
         if (idx >= a->kmap_count)
             continue;
@@ -1318,11 +1338,13 @@ static KeyCode find_spare_kc(agent_t *a)
             }
         }
         if (!used) {
-            a->spare_kc = (KeyCode)kc;
-            return a->spare_kc;
+            a->spare_kcs[count] = (KeyCode)kc;
+            a->spare_syms[count] = NoSymbol;
+            count++;
         }
     }
-    return 0;
+    a->nspare = count;
+    a->spare_next = 0;
 }
 
 static void lock_group0(agent_t *a)
@@ -1336,15 +1358,18 @@ static void tap_unicode(agent_t *a, KeySym sym)
 {
     if (!a->kmap)
         kmap_load(a);
-    KeyCode kc = find_spare_kc(a);
-    if (!kc) {
+    ensure_spare_pool(a);
+    if (a->nspare <= 0) {
         logmsg("no spare keycode available for keysym 0x%lx", (unsigned long)sym);
         return;
     }
-    if (sym != a->spare_sym) {
+    int slot = a->spare_next;
+    a->spare_next = (a->spare_next + 1) % a->nspare;
+    KeyCode kc = a->spare_kcs[slot];
+    if (a->spare_syms[slot] != sym) {
         XChangeKeyboardMapping(a->dpy, (int)kc, 1, &sym, 1);
         XSync(a->dpy, False);
-        a->spare_sym = sym;
+        a->spare_syms[slot] = sym;
     }
     lock_group0(a);
     XTestFakeKeyEvent(a->dpy, (unsigned int)kc, True, CurrentTime);
@@ -1987,11 +2012,15 @@ int main(int argc, char **argv)
 
     if (!x_init(a, a->cfg.display))
         return 1;
+    double t_kmap = mono_sec();
     kmap_load(a);
+    logmsg("keyboard map: %d keysyms/keycode (%.1f ms)", a->kmap_per, (mono_sec() - t_kmap) * 1000.0);
+    double t_enc = mono_sec();
     if (!enc_init(a)) {
         agent_cleanup(a);
         return 1;
     }
+    logmsg("encoder init: %.1f ms", (mono_sec() - t_enc) * 1000.0);
 
     g_listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (g_listen_fd < 0) {

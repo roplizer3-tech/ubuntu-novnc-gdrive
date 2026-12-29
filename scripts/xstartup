@@ -7,6 +7,9 @@ unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_
 export DISPLAY="${DISPLAY:-:1}"
 export HOME=/root
 export USER=root
+# Terminals (QTerminal, xfce4-terminal) need a valid $SHELL, otherwise QTerminal
+# falls back to /bin/sh; the real Kali XFCE session always uses bash.
+export SHELL=/bin/bash
 export XDG_RUNTIME_DIR=/tmp/runtime-root
 mkdir -p "$XDG_RUNTIME_DIR" /root/.config /root/.cache /root/Desktop
 chmod 700 "$XDG_RUNTIME_DIR"

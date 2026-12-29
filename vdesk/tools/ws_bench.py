@@ -94,6 +94,8 @@ def bench(port, seconds=6.0, warm=1.5):
             ws.send_vds(0x11, mouse(1, x, y))
             i += 1
             time.sleep(0.012)
+        ws.send_vds(0x11, mouse(1, 150, 44))
+        time.sleep(0.05)
         ws.send_vds(0x11, mouse(2, 1, 0, 150, 44))
         return i
     drag(warm)
