@@ -107,7 +107,7 @@ exec dbus-launch --exit-with-session bash -c '
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-off -n -t int -s 0 >/dev/null 2>&1 || true
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-sleep -n -t int -s 0 >/dev/null 2>&1 || true
 
-  # Original Kali XFCE default wallpaper. Xvfb's RandR output is named "screen"
+  # Original Kali XFCE default wallpaper. The Xvfb RandR output is named "screen"
   # (xfdesktop key "monitorscreen"); also cover VNC-0 (KasmVNC era) and generic
   # monitor0 names so the Kali cubes wallpaper always applies.
   KALI_WALLPAPER="/usr/share/backgrounds/kali-16x9/default"
