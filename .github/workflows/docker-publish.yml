@@ -81,6 +81,19 @@ jobs:
             sleep 1
           done
 
+          echo "Waiting for vdesk-agent /healthz on 127.0.0.1:6090..."
+          for i in $(seq 1 90); do
+            if docker exec ci-test curl -sf http://127.0.0.1:6090/healthz 2>/dev/null | grep -q '"ok":true'; then
+              echo "vdesk-agent ready on attempt $i"
+              break
+            fi
+            if [ "$i" -eq 90 ]; then
+              echo "Timed out waiting for vdesk-agent"
+              exit 1
+            fi
+            sleep 0.5
+          done
+
           echo "Checking vdesk redirects, cookie login, assets and WebSocket..."
           ROOT_HDR=$(curl -sI http://127.0.0.1:6080/)
           echo "$ROOT_HDR" | grep -qi "^HTTP/.* 302"
