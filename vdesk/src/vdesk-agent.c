@@ -433,6 +433,8 @@ typedef struct {
     bool have_fixes;
     int fixes_ev_base;
     bool cursor_dirty;
+    bool cursor_pos_dirty;
+    double cursor_sync_at;
     int cursor_x, cursor_y;
 
     /* keyboard layout map (core mapping: group 0, levels 0/1 per keycode) */
@@ -498,7 +500,7 @@ static void handle_input(const uint8_t *p, size_t n);
 static bool capture_frame(agent_t *a);
 static int submit_picture(agent_t *a, int type, bool *out_key, const uint8_t **out_data, size_t *out_len);
 static void broadcast_video(agent_t *a, bool is_key, const uint8_t *data, size_t len);
-static void send_cursor(agent_t *a, bool include_image);
+static void send_cursor(agent_t *a, bool include_image, bool query_pointer);
 static void send_config(client_t *c);
 
 /* ---------------- WebSocket helpers ---------------- */
@@ -1530,6 +1532,9 @@ static void handle_input(const uint8_t *p, size_t n)
         clamp_coords(a, &x, &y);
         XTestFakeMotionEvent(a->dpy, a->screen, x, y, CurrentTime);
         XFlush(a->dpy);
+        a->cursor_x = x;
+        a->cursor_y = y;
+        a->cursor_pos_dirty = true;
     } else if (kind == INPUT_BUTTON && n >= 7) {
         uint8_t button = p[1], down = p[2];
         int x = rd16(p + 3), y = rd16(p + 5);
@@ -1537,6 +1542,9 @@ static void handle_input(const uint8_t *p, size_t n)
         if (button >= 1 && button <= 7) {
             XTestFakeMotionEvent(a->dpy, a->screen, x, y, CurrentTime);
             XTestFakeButtonEvent(a->dpy, (unsigned int)button, down ? True : False, CurrentTime);
+            a->cursor_x = x;
+            a->cursor_y = y;
+            a->cursor_pos_dirty = true;
             if (button <= 7) {
                 if (down)
                     a->buttons_down |= (1u << button);
@@ -1554,15 +1562,17 @@ static void handle_input(const uint8_t *p, size_t n)
 
 /* ---------------- cursor ---------------- */
 
-static void send_cursor(agent_t *a, bool include_image)
+static void send_cursor(agent_t *a, bool include_image, bool query_pointer)
 {
     int px = a->cursor_x, py = a->cursor_y;
-    Window rr, cr;
-    int rx = px, ry = py, wx = 0, wy = 0;
-    unsigned int mask = 0;
-    if (XQueryPointer(a->dpy, a->root, &rr, &cr, &rx, &ry, &wx, &wy, &mask)) {
-        px = rx;
-        py = ry;
+    if (query_pointer) {
+        Window rr, cr;
+        int rx = px, ry = py, wx = 0, wy = 0;
+        unsigned int mask = 0;
+        if (XQueryPointer(a->dpy, a->root, &rr, &cr, &rx, &ry, &wx, &wy, &mask)) {
+            px = rx;
+            py = ry;
+        }
     }
     if (px < 0)
         px = 0;
@@ -2323,19 +2333,33 @@ int main(int argc, char **argv)
             a->stat_x264_s = 0.0;
         }
 
-        /* cursor shape / position updates */
+        /* Cursor shape / position updates.  Pointer motion is tracked from
+         * client input events, so we only do a synchronous XQueryPointer
+         * round-trip for shape changes or a 2 Hz resync (apps may warp the
+         * pointer) instead of blocking every frame on a busy Xvfb. */
         if (any_ready) {
-            int px = a->cursor_x, py = a->cursor_y;
-            Window rr, cr;
-            int rx = px, ry = py, wx = 0, wy = 0;
-            unsigned int mask = 0;
-            if (XQueryPointer(a->dpy, a->root, &rr, &cr, &rx, &ry, &wx, &wy, &mask)) {
-                px = rx;
-                py = ry;
+            if (a->cursor_dirty || a->cursor_pos_dirty) {
+                bool query = a->cursor_dirty && !a->cursor_pos_dirty;
+                send_cursor(a, a->cursor_dirty, query);
+                a->cursor_pos_dirty = false;
+                if (query)
+                    a->cursor_sync_at = loop_t;
+            } else if (loop_t - a->cursor_sync_at >= 0.5) {
+                a->cursor_sync_at = loop_t;
+                int px = a->cursor_x, py = a->cursor_y;
+                Window rr, cr;
+                int rx = px, ry = py, wx = 0, wy = 0;
+                unsigned int mask = 0;
+                if (XQueryPointer(a->dpy, a->root, &rr, &cr, &rx, &ry, &wx, &wy, &mask)) {
+                    px = rx;
+                    py = ry;
+                }
+                if (px != a->cursor_x || py != a->cursor_y) {
+                    a->cursor_x = px;
+                    a->cursor_y = py;
+                    send_cursor(a, false, false);
+                }
             }
-            bool changed = (px != a->cursor_x || py != a->cursor_y);
-            if (a->cursor_dirty || changed)
-                send_cursor(a, a->cursor_dirty);
         }
 
         /* flush queued data before sleeping */
