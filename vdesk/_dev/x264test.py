@@ -61,8 +61,15 @@ lib.x264_param_parse.argtypes = [c.c_void_p, c.c_char_p, c.c_char_p]
 lib.x264_param_parse.restype = c.c_int
 lib.x264_param_apply_profile.argtypes = [c.c_void_p, c.c_char_p]
 lib.x264_param_apply_profile.restype = c.c_int
-lib.x264_encoder_open.argtypes = [c.c_void_p]
-lib.x264_encoder_open.restype = c.c_void_p
+open_name = None
+for build in (165, 164, 163, 162, 161, 160, 158, 157, 155):
+    if hasattr(lib, f"x264_encoder_open_{build}"):
+        open_name = f"x264_encoder_open_{build}"
+        break
+print("open symbol", open_name)
+x264_open = getattr(lib, open_name)
+x264_open.argtypes = [c.c_void_p]
+x264_open.restype = c.c_void_p
 lib.x264_encoder_headers.argtypes = [c.c_void_p, c.POINTER(c.POINTER(Nal)), c.POINTER(c.c_int)]
 lib.x264_encoder_headers.restype = c.c_int
 lib.x264_picture_alloc.argtypes = [c.POINTER(Pic), c.c_int, c.c_int, c.c_int]
@@ -85,7 +92,7 @@ for k, v in keys:
     rc = lib.x264_param_parse(param, k.encode(), v.encode())
     print("param", k, v, "->", rc)
 print("profile rc", lib.x264_param_apply_profile(param, b"baseline"))
-enc = lib.x264_encoder_open(param)
+enc = x264_open(param)
 print("enc", hex(enc or 0))
 if enc:
     np_ = c.POINTER(Nal)()
