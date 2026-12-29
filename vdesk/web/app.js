@@ -81,6 +81,7 @@
     decodeTs: 0,
     lastRecoverAt: 0,
     lastKeyframeReqAt: 0,
+    firstFrameTimer: 0,
 
     screenCtx: null,
     cursorCtx: null,
@@ -331,6 +332,8 @@
     state.wsOpen = false;
     state.ready = false;
     stopPing();
+    clearTimeout(state.firstFrameTimer);
+    state.firstFrameTimer = 0;
     teardownDecoder();
     releaseAllInput(true);
     setStatus('warn', 'Disconnected');
@@ -435,8 +438,19 @@
     state.framesTotal++;
     if (!state.firstFrame) {
       state.firstFrame = true;
+      clearTimeout(state.firstFrameTimer);
+      state.firstFrameTimer = 0;
       hideVeil();
     }
+  }
+
+  function armFirstFrameWatchdog() {
+    clearTimeout(state.firstFrameTimer);
+    state.firstFrameTimer = window.setTimeout(() => {
+      if (!state.ready || state.firstFrame || state.fatal) return;
+      recoverDecoder('first frame timeout');
+      armFirstFrameWatchdog();
+    }, 3000);
   }
 
   function decodeVideo(flags, seq, payload) {
@@ -537,6 +551,7 @@
     if (state.fatal) return;
     fit();
     sendKeyframeReq();
+    armFirstFrameWatchdog();
     els.statRes.textContent = w + '×' + h;
     setStatus('ok', 'Connected');
   }
