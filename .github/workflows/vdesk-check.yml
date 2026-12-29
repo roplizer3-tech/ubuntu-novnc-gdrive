@@ -1,0 +1,67 @@
+name: vdesk fast compile + protocol check
+
+on:
+  push:
+    branches: [ "vdesk-dev" ]
+  workflow_dispatch:
+
+jobs:
+  compile-and-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build + X11 test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc libc6-dev libx264-dev libx11-dev libxext-dev libxdamage-dev \
+            libxfixes-dev libxtst-dev xvfb x11-utils x11-xserver-utils xterm python3
+
+      - name: Compile vdesk-agent (warnings visible)
+        run: |
+          gcc --version | head -1
+          gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /tmp/vdesk-agent vdesk/src/vdesk-agent.c \
+            -lx264 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"'
+          ls -la /tmp/vdesk-agent
+
+      - name: Runtime smoke test under Xvfb
+        run: |
+          set -euo pipefail
+          Xvfb :11 -screen 0 1280x720x24 -nolisten tcp -ac \
+            +extension DAMAGE +extension MIT-SHM +extension XFIXES +extension XTEST +extension RANDR \
+            -noreset > /tmp/xvfb.log 2>&1 &
+          XVFB_PID=$!
+          cleanup() {
+            kill "${AGENT_PID:-}" "$XVFB_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for i in $(seq 1 60); do
+            if DISPLAY=:11 xdpyinfo >/dev/null 2>&1; then break; fi
+            sleep 0.2
+          done
+          DISPLAY=:11 xsetroot -solid '#2255aa' || true
+          DISPLAY=:11 xterm -geometry 80x24+40+40 -e 'sleep 600' >/dev/null 2>&1 &
+          DISPLAY=:11 xterm -geometry 90x28+120+120 -bg '#ddeeff' -fg '#112233' -e 'top' >/dev/null 2>&1 &
+          sleep 1
+          /tmp/vdesk-agent --display :11 --listen 127.0.0.1:6090 --fps 30 --keyint 30 > /tmp/vdesk-agent.log 2>&1 &
+          AGENT_PID=$!
+          READY=0
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:6090/healthz >/dev/null 2>&1; then READY=1; break; fi
+            sleep 0.2
+          done
+          echo "--- agent log (startup) ---"
+          cat /tmp/vdesk-agent.log || true
+          if [ "$READY" != "1" ]; then
+            echo "ERROR: vdesk-agent did not become ready"
+            exit 1
+          fi
+          python3 vdesk/tools/ws_smoke.py --port 6090 | tee /tmp/smoke.json
+          grep -q '"ok": true' /tmp/smoke.json
+          echo "--- agent log ---"
+          cat /tmp/vdesk-agent.log
+          kill "$AGENT_PID" 2>/dev/null || true
+          wait "$AGENT_PID" 2>/dev/null || true
+          grep -q 'websocket open' /tmp/vdesk-agent.log

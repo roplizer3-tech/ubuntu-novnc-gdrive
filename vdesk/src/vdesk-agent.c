@@ -1,0 +1,2249 @@
+/*
+ * vdesk-agent — in-house low-latency web desktop server for Linux/X11 (protocol VDS1).
+ *
+ * Pipeline: Xvfb (X11) -> XShm capture + XDamage damage events -> BGRX->I420 ->
+ * x264 (zerolatency, baseline, AVCC) -> WebSocket (RFC6455, binary frames) and
+ * XTest input injection. No VNC, no external network services, loopback only.
+ *
+ * VDS1 frame header (12 bytes, big-endian):
+ *   u8 type | u8 flags | u16 reserved | u32 length | u32 seq
+ *
+ * Server -> client types:
+ *   0x01 WELCOME   JSON  {"proto":1,"server":"vdesk",...}
+ *   0x02 CONFIG    [u16 w][u16 h][u8 fps][u8 codec=1][u16 desc_len][avcC...]
+ *   0x03 VIDEO     raw AVCC (4-byte length prefixed NAL units); flags: 1=KEY, 2=CLEANUP
+ *   0x04 PONG      echo of the 8-byte PING payload
+ *   0x05 ERROR     JSON {"code":"...","message":"..."}
+ *   0x06 CURSOR    [u16 x][u16 y][u16 hot_x][u16 hot_y][u16 w][u16 h] + optional
+ *                  w*h little-endian CARD32 pixels (premultiplied ARGB, as from XFixes)
+ *                  flags: 1=HAS_IMAGE
+ *
+ * Client -> server types:
+ *   0x10 HELLO     JSON {"proto":1,...}
+ *   0x11 INPUT     [u8 kind] ... kind 1 move: [u16 x][u16 y]
+ *                                 kind 2 button: [u8 button][u8 down][u16 x][u16 y]
+ *                                 kind 3 key: [u8 down][u16 rsv][u32 keysym]
+ *   0x12 KEYFRAME_REQ  empty
+ *   0x13 SET_QUALITY   [u8 crf] (reserved; currently ignored)
+ *   0x14 PING      opaque 8-byte payload (echoed in PONG)
+ */
+
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/XKBlib.h>
+#include <X11/keysym.h>
+#include <X11/extensions/XShm.h>
+#include <X11/extensions/Xdamage.h>
+#include <X11/extensions/Xfixes.h>
+#include <X11/extensions/XTest.h>
+#include <x264.h>
+
+#ifndef VDESK_VERSION
+#define VDESK_VERSION "6.0.0"
+#endif
+#ifndef XkbUseCoreKbd
+#define XkbUseCoreKbd 0x0100
+#endif
+
+/* ---------------- protocol constants ---------------- */
+
+enum {
+    VDS_WELCOME = 0x01,
+    VDS_CONFIG = 0x02,
+    VDS_VIDEO = 0x03,
+    VDS_PONG = 0x04,
+    VDS_ERROR = 0x05,
+    VDS_CURSOR = 0x06,
+
+    VDS_HELLO = 0x10,
+    VDS_INPUT = 0x11,
+    VDS_KEYFRAME_REQ = 0x12,
+    VDS_SET_QUALITY = 0x13,
+    VDS_PING = 0x14,
+};
+
+#define VDS_HDR_SIZE 12
+#define VDS_FLAG_KEY 0x01
+#define VDS_FLAG_CLEANUP 0x02
+#define VDS_CURSOR_HAS_IMAGE 0x01
+#define VDS_CODEC_AVC1 1
+
+#define INPUT_MOVE 1
+#define INPUT_BUTTON 2
+#define INPUT_KEY 3
+
+#define MAX_CLIENTS 12
+#define HIGH_WATER (160 * 1024)
+#define KEY_WATER (HIGH_WATER + 64 * 1024)
+#define HARD_LIMIT (4 * 1024 * 1024)
+#define MAX_CLIENT_MSG (256 * 1024)
+#define MAX_HTTP_HEADER 16384
+
+/* ---------------- logging / time ---------------- */
+
+static int64_t g_start_ms;
+static volatile sig_atomic_t g_stop = 0;
+static volatile sig_atomic_t g_x_error = 0;
+
+static int64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static double mono_sec(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static void logmsg(const char *fmt, ...)
+{
+    va_list ap;
+    double t = (mono_sec() * 1000.0) - (double)g_start_ms;
+    fprintf(stderr, "[vdesk %10.3f] ", t);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    fflush(stderr);
+}
+
+static void on_signal(int sig)
+{
+    g_stop = sig;
+}
+
+/* ---------------- big-endian helpers ---------------- */
+
+static inline uint16_t rd16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static inline uint32_t rd32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static inline void wr16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)(v & 0xff);
+}
+
+static inline void wr32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)((v >> 16) & 0xff);
+    p[2] = (uint8_t)((v >> 8) & 0xff);
+    p[3] = (uint8_t)(v & 0xff);
+}
+
+/* ---------------- growable buffer ---------------- */
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+    size_t off;
+} buf_t;
+
+static size_t buf_pending(const buf_t *b)
+{
+    return b->len - b->off;
+}
+
+static bool buf_reserve(buf_t *b, size_t extra)
+{
+    if (b->cap >= b->len && b->cap - b->len >= extra)
+        return true;
+    if (b->off > 0) {
+        size_t pend = b->len - b->off;
+        if (pend > 0)
+            memmove(b->data, b->data + b->off, pend);
+        b->len = pend;
+        b->off = 0;
+        if (b->cap - b->len >= extra)
+            return true;
+    }
+    size_t ncap = b->cap ? b->cap : 4096;
+    while (ncap - b->len < extra) {
+        if (ncap > (size_t)1 << 30)
+            return false;
+        ncap *= 2;
+    }
+    uint8_t *nd = realloc(b->data, ncap);
+    if (!nd)
+        return false;
+    b->data = nd;
+    b->cap = ncap;
+    return true;
+}
+
+static bool buf_append(buf_t *b, const void *p, size_t n)
+{
+    if (n == 0)
+        return true;
+    if (!buf_reserve(b, n))
+        return false;
+    memcpy(b->data + b->len, p, n);
+    b->len += n;
+    return true;
+}
+
+static void buf_consume(buf_t *b, size_t n)
+{
+    b->off += n;
+    if (b->off >= b->len)
+        b->off = b->len = 0;
+}
+
+/* ---------------- SHA1 + base64 (WebSocket handshake) ---------------- */
+
+typedef struct {
+    uint32_t h[5];
+    uint64_t total;
+    uint8_t block[64];
+    size_t fill;
+} sha1_t;
+
+static uint32_t rol32(uint32_t v, int n)
+{
+    return (v << n) | (v >> (32 - n));
+}
+
+static void sha1_block(sha1_t *c, const uint8_t *p)
+{
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++)
+        w[i] = rd32(p + i * 4);
+    for (int i = 16; i < 80; i++)
+        w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = c->h[0], b = c->h[1], cc = c->h[2], d = c->h[3], e = c->h[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20) {
+            f = (b & cc) | ((~b) & d);
+            k = 0x5A827999u;
+        } else if (i < 40) {
+            f = b ^ cc ^ d;
+            k = 0x6ED9EBA1u;
+        } else if (i < 60) {
+            f = (b & cc) | (b & d) | (cc & d);
+            k = 0x8F1BBCDCu;
+        } else {
+            f = b ^ cc ^ d;
+            k = 0xCA62C1D6u;
+        }
+        uint32_t t = rol32(a, 5) + f + e + k + w[i];
+        e = d;
+        d = cc;
+        cc = rol32(b, 30);
+        b = a;
+        a = t;
+    }
+    c->h[0] += a;
+    c->h[1] += b;
+    c->h[2] += cc;
+    c->h[3] += d;
+    c->h[4] += e;
+}
+
+static void sha1_init(sha1_t *c)
+{
+    c->h[0] = 0x67452301u;
+    c->h[1] = 0xEFCDAB89u;
+    c->h[2] = 0x98BADCFEu;
+    c->h[3] = 0x10325476u;
+    c->h[4] = 0xC3D2E1F0u;
+    c->total = 0;
+    c->fill = 0;
+}
+
+static void sha1_update(sha1_t *c, const uint8_t *p, size_t n)
+{
+    c->total += n;
+    while (n > 0) {
+        size_t take = 64 - c->fill;
+        if (take > n)
+            take = n;
+        memcpy(c->block + c->fill, p, take);
+        c->fill += take;
+        p += take;
+        n -= take;
+        if (c->fill == 64) {
+            sha1_block(c, c->block);
+            c->fill = 0;
+        }
+    }
+}
+
+static void sha1_final(sha1_t *c, uint8_t out[20])
+{
+    uint64_t bits = c->total * 8;
+    uint8_t pad = 0x80, zero = 0;
+    sha1_update(c, &pad, 1);
+    while (c->fill != 56)
+        sha1_update(c, &zero, 1);
+    uint8_t lenb[8];
+    for (int i = 0; i < 8; i++)
+        lenb[i] = (uint8_t)(bits >> (56 - 8 * i));
+    sha1_update(c, lenb, 8);
+    for (int i = 0; i < 5; i++)
+        wr32(out + i * 4, c->h[i]);
+}
+
+static void b64_encode(const uint8_t *in, size_t n, char *out)
+{
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t i = 0, o = 0;
+    while (i + 3 <= n) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = tbl[(v >> 6) & 63];
+        out[o++] = tbl[v & 63];
+        i += 3;
+    }
+    if (i < n) {
+        uint32_t v = (uint32_t)in[i] << 16;
+        if (i + 1 < n)
+            v |= (uint32_t)in[i + 1] << 8;
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = (i + 1 < n) ? tbl[(v >> 6) & 63] : '=';
+        out[o++] = '=';
+    }
+    out[o] = 0;
+}
+
+static void random_hex(char *out, size_t bytes)
+{
+    uint8_t b[32];
+    bool ok = false;
+    if (bytes > sizeof b)
+        bytes = sizeof b;
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (f) {
+        ok = fread(b, 1, bytes, f) == bytes;
+        fclose(f);
+    }
+    if (!ok) {
+        uint64_t x = (uint64_t)now_ms() ^ ((uint64_t)getpid() << 32) ^ (uintptr_t)out;
+        for (size_t i = 0; i < bytes; i++) {
+            x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+            b[i] = (uint8_t)(x >> 33);
+        }
+    }
+    static const char hx[] = "0123456789abcdef";
+    for (size_t i = 0; i < bytes; i++) {
+        out[i * 2] = hx[b[i] >> 4];
+        out[i * 2 + 1] = hx[b[i] & 15];
+    }
+    out[bytes * 2] = 0;
+}
+
+/* ---------------- configuration ---------------- */
+
+typedef struct {
+    const char *display;
+    const char *listen_host;
+    int port;
+    int fps;
+    int crf;
+    int maxrate; /* kbps */
+    int threads;
+    int idle_ms;
+    int keyint;
+    const char *preset;
+} config_t;
+
+/* ---------------- clients ---------------- */
+
+enum { C_FREE = 0, C_HTTP, C_WS, C_CLOSING };
+
+typedef struct client {
+    int fd;
+    int state;
+    buf_t in, out;
+    bool hello;
+    bool ready;
+    bool need_keyframe;
+    int64_t created_ms;
+    int64_t closing_since;
+    char ip[48];
+} client_t;
+
+static client_t g_clients[MAX_CLIENTS];
+static int g_listen_fd = -1;
+
+/* ---------------- agent state ---------------- */
+
+typedef struct {
+    config_t cfg;
+
+    Display *dpy;
+    Window root;
+    int screen;
+    int width, height;
+
+    /* capture */
+    XImage *img;
+    bool use_shm;
+    bool shm_attached;
+    XShmSegmentInfo shminfo;
+    Damage damage;
+    bool have_damage;
+    int damage_ev_base;
+
+    /* cursor */
+    bool have_fixes;
+    int fixes_ev_base;
+    bool cursor_dirty;
+    int cursor_x, cursor_y;
+
+    /* keyboard layout map (core mapping: group 0, levels 0/1 per keycode) */
+    KeySym *kmap;
+    int kmap_per;
+    int kmap_count;
+    int64_t kmap_at_ms;
+    KeyCode spare_kc;
+    KeySym spare_sym;
+    bool kdown[256];
+    bool ksynth_shift[256];
+    bool shift_client_down;
+    bool synth_shift_held;
+    KeyCode shift_l;
+    unsigned int buttons_down;
+
+    /* encoder */
+    x264_t *enc;
+    x264_param_t param;
+    x264_picture_t pic_in;
+    x264_picture_t pic_out;
+    bool pic_inited;
+    int64_t pts;
+    uint8_t *enc_out;
+    size_t enc_out_cap;
+    uint8_t sps[256];
+    int sps_len;
+    uint8_t pps[256];
+    int pps_len;
+    uint8_t avcc[640];
+    size_t avcc_len;
+
+    /* main loop state */
+    bool dirty;
+    bool cleanup_sent;
+    int64_t last_frame_ms;
+    int64_t next_frame_ms;
+    int64_t retry_after_ms;
+    uint32_t video_seq;
+    uint64_t total_frames;
+    uint64_t total_keys;
+
+    /* stats window */
+    int64_t stat_start_ms;
+    uint64_t stat_frames;
+    uint64_t stat_bytes;
+    uint64_t stat_keys;
+    double stat_enc_s;
+} agent_t;
+
+static agent_t g_agent;
+static char g_session[17];
+
+/* forward declarations */
+static void client_close(client_t *c, const char *reason);
+static void handle_input(const uint8_t *p, size_t n);
+static bool encode_frame(agent_t *a, bool force_idr, bool *out_key, const uint8_t **out_data, size_t *out_len);
+static void broadcast_video(agent_t *a, bool is_key, bool cleanup, const uint8_t *data, size_t len);
+static void send_cursor(agent_t *a, bool include_image);
+static void send_config(client_t *c);
+
+/* ---------------- WebSocket helpers ---------------- */
+
+static void ws_send_raw(client_t *c, uint8_t opcode, const void *payload, size_t plen)
+{
+    if (c->state != C_WS)
+        return;
+    uint8_t hdr[10];
+    size_t hlen = 2;
+    hdr[0] = (uint8_t)(0x80 | (opcode & 0x0f));
+    if (plen < 126) {
+        hdr[1] = (uint8_t)plen;
+    } else if (plen <= 0xffff) {
+        hdr[1] = 126;
+        hdr[2] = (uint8_t)(plen >> 8);
+        hdr[3] = (uint8_t)(plen & 0xff);
+        hlen = 4;
+    } else {
+        hdr[1] = 127;
+        for (int i = 0; i < 8; i++)
+            hdr[2 + i] = (uint8_t)((uint64_t)plen >> (56 - 8 * i));
+        hlen = 10;
+    }
+    buf_append(&c->out, hdr, hlen);
+    if (plen > 0)
+        buf_append(&c->out, payload, plen);
+}
+
+static void ws_send_vds(client_t *c, uint8_t type, uint8_t flags, uint32_t seq, const void *payload, size_t plen)
+{
+    if (c->state != C_WS)
+        return;
+    size_t total = VDS_HDR_SIZE + plen;
+    uint8_t hdr[10];
+    size_t hlen = 2;
+    hdr[0] = 0x82; /* FIN + binary */
+    if (total < 126) {
+        hdr[1] = (uint8_t)total;
+    } else if (total <= 0xffff) {
+        hdr[1] = 126;
+        hdr[2] = (uint8_t)(total >> 8);
+        hdr[3] = (uint8_t)(total & 0xff);
+        hlen = 4;
+    } else {
+        hdr[1] = 127;
+        for (int i = 0; i < 8; i++)
+            hdr[2 + i] = (uint8_t)((uint64_t)total >> (56 - 8 * i));
+        hlen = 10;
+    }
+    uint8_t vh[VDS_HDR_SIZE];
+    vh[0] = type;
+    vh[1] = flags;
+    vh[2] = 0;
+    vh[3] = 0;
+    wr32(vh + 4, (uint32_t)plen);
+    wr32(vh + 8, seq);
+    buf_append(&c->out, hdr, hlen);
+    buf_append(&c->out, vh, VDS_HDR_SIZE);
+    if (plen > 0)
+        buf_append(&c->out, payload, plen);
+}
+
+static void ws_send_close(client_t *c, uint16_t code)
+{
+    if (c->state != C_WS)
+        return;
+    uint8_t payload[2];
+    wr16(payload, code);
+    ws_send_raw(c, 0x8, payload, 2);
+    if (c->state == C_WS) {
+        c->state = C_CLOSING;
+        c->closing_since = now_ms();
+    }
+}
+
+static void ws_fail(client_t *c, uint16_t code)
+{
+    logmsg("closing websocket %s: code %u", c->ip, code);
+    ws_send_close(c, code);
+}
+
+static void send_error(client_t *c, const char *code, const char *msg)
+{
+    char json[320];
+    snprintf(json, sizeof json, "{\"code\":\"%s\",\"message\":\"%s\"}", code, msg);
+    ws_send_vds(c, VDS_ERROR, 0, 0, json, strlen(json));
+}
+
+static void send_config(client_t *c)
+{
+    agent_t *a = &g_agent;
+    uint8_t buf[1024];
+    wr16(buf + 0, (uint16_t)a->width);
+    wr16(buf + 2, (uint16_t)a->height);
+    buf[4] = (uint8_t)a->cfg.fps;
+    buf[5] = VDS_CODEC_AVC1;
+    wr16(buf + 6, (uint16_t)a->avcc_len);
+    memcpy(buf + 8, a->avcc, a->avcc_len);
+    ws_send_vds(c, VDS_CONFIG, 0, 0, buf, 8 + a->avcc_len);
+}
+
+/* ---------------- HTTP request handling ---------------- */
+
+static bool header_get(const char *hdrs, const char *name, char *out, size_t outsz)
+{
+    size_t nlen = strlen(name);
+    const char *p = hdrs;
+    while (p && *p) {
+        const char *eol = strstr(p, "\r\n");
+        if (!eol)
+            eol = p + strlen(p);
+        if ((size_t)(eol - p) > nlen && strncasecmp(p, name, nlen) == 0 && p[nlen] == ':') {
+            const char *v = p + nlen + 1;
+            while (v < eol && (*v == ' ' || *v == '\t'))
+                v++;
+            size_t vl = (size_t)(eol - v);
+            while (vl > 0 && (v[vl - 1] == ' ' || v[vl - 1] == '\t'))
+                vl--;
+            if (vl >= outsz)
+                vl = outsz - 1;
+            memcpy(out, v, vl);
+            out[vl] = 0;
+            return true;
+        }
+        p = (*eol) ? eol + 2 : eol;
+    }
+    return false;
+}
+
+static void str_lower(char *s)
+{
+    for (; *s; s++)
+        *s = (char)tolower((unsigned char)*s);
+}
+
+/* Extract lowercase hostname (without scheme/port/path) from an Origin header. */
+static void origin_host(const char *origin, char *out, size_t outsz)
+{
+    const char *p = strstr(origin, "://");
+    p = p ? p + 3 : origin;
+    size_t i = 0;
+    if (*p == '[') {
+        while (p[i] && p[i] != ']' && i + 1 < outsz)
+            i++;
+        if (p[i] == ']' && i + 1 < outsz)
+            i++;
+    } else {
+        while (p[i] && p[i] != ':' && p[i] != '/' && i + 1 < outsz)
+            i++;
+    }
+    size_t k = 0;
+    for (size_t j = 0; j < i && k + 1 < outsz; j++)
+        out[k++] = (char)tolower((unsigned char)p[j]);
+    out[k] = 0;
+}
+
+/* Extract lowercase hostname from a Host header (strips :port, keeps [v6]). */
+static void host_normalize(const char *host, char *out, size_t outsz)
+{
+    size_t i = 0;
+    if (host[0] == '[') {
+        while (host[i] && host[i] != ']' && i + 1 < outsz)
+            i++;
+        if (host[i] == ']' && i + 1 < outsz)
+            i++;
+    } else {
+        while (host[i] && host[i] != ':' && host[i] != '/' && i + 1 < outsz)
+            i++;
+    }
+    size_t k = 0;
+    for (size_t j = 0; j < i && k + 1 < outsz; j++)
+        out[k++] = (char)tolower((unsigned char)host[j]);
+    out[k] = 0;
+}
+
+static void http_respond(client_t *c, int code, const char *reason, const char *ctype,
+                         const char *extra, const void *body, size_t blen)
+{
+    char hdr[1024];
+    int n = snprintf(hdr, sizeof hdr,
+                     "HTTP/1.1 %d %s\r\nServer: vdesk\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+                     "Cache-Control: no-store\r\nConnection: close\r\n%s\r\n",
+                     code, reason, ctype ? ctype : "text/plain; charset=utf-8", blen, extra ? extra : "");
+    if (n > 0) {
+        if ((size_t)n > sizeof hdr)
+            n = (int)sizeof hdr;
+        buf_append(&c->out, hdr, (size_t)n);
+    }
+    if (blen > 0)
+        buf_append(&c->out, body, blen);
+    c->state = C_CLOSING;
+    c->closing_since = now_ms();
+}
+
+static void ws_process(client_t *c);
+
+static void send_health(client_t *c)
+{
+    agent_t *a = &g_agent;
+    int nclients = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (g_clients[i].state == C_WS && g_clients[i].ready)
+            nclients++;
+    char body[640];
+    snprintf(body, sizeof body,
+             "{\"ok\":true,\"service\":\"vdesk-agent\",\"version\":\"%s\",\"width\":%d,\"height\":%d,"
+             "\"fps\":%d,\"preset\":\"%s\",\"crf\":%d,\"clients\":%d,\"frames\":%llu,\"keyframes\":%llu,"
+             "\"video_seq\":%u,\"shm\":%s,\"damage\":%s,\"cursor\":%s,\"uptime_s\":%lld}",
+             VDESK_VERSION, a->width, a->height, a->cfg.fps, a->cfg.preset, a->cfg.crf, nclients,
+             (unsigned long long)a->total_frames, (unsigned long long)a->total_keys, a->video_seq,
+             a->use_shm ? "true" : "false", a->have_damage ? "true" : "false",
+             a->have_fixes ? "true" : "false", (long long)((now_ms() - g_start_ms) / 1000));
+    http_respond(c, 200, "OK", "application/json", NULL, body, strlen(body));
+}
+
+static void handle_http(client_t *c)
+{
+    const char *base = (const char *)c->in.data + c->in.off;
+    size_t pend = buf_pending(&c->in);
+    const char *end = memmem(base, pend, "\r\n\r\n", 4);
+    if (!end) {
+        if (pend > MAX_HTTP_HEADER) {
+            http_respond(c, 431, "Request Header Fields Too Large", NULL, NULL, "Too large\n", 10);
+        }
+        return;
+    }
+    size_t hdr_len = (size_t)(end - base) + 4;
+    if (hdr_len > MAX_HTTP_HEADER) {
+        http_respond(c, 431, "Request Header Fields Too Large", NULL, NULL, "Too large\n", 10);
+        return;
+    }
+    char hdr[MAX_HTTP_HEADER + 1];
+    memcpy(hdr, base, hdr_len);
+    hdr[hdr_len] = 0;
+
+    char method[8] = {0}, path[512] = {0}, proto[16] = {0};
+    if (sscanf(hdr, "%7s %511s %15s", method, path, proto) != 3) {
+        http_respond(c, 400, "Bad Request", NULL, NULL, "Bad request\n", 12);
+        return;
+    }
+    char *q = strchr(path, '?');
+    if (q)
+        *q = 0;
+
+    if (strcmp(path, "/healthz") == 0) {
+        if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) {
+            http_respond(c, 405, "Method Not Allowed", NULL, NULL, "Method not allowed\n", 19);
+            return;
+        }
+        send_health(c);
+        return;
+    }
+    if (strcmp(path, "/ws") != 0) {
+        http_respond(c, 404, "Not Found", NULL, NULL, "Not found\n", 10);
+        return;
+    }
+    if (strcmp(method, "GET") != 0) {
+        http_respond(c, 405, "Method Not Allowed", NULL, NULL, "Method not allowed\n", 19);
+        return;
+    }
+
+    char upgrade[64], key[128], version[32], origin[512], host[256];
+    if (!header_get(hdr, "Upgrade", upgrade, sizeof upgrade) || !header_get(hdr, "Sec-WebSocket-Key", key, sizeof key) ||
+        !header_get(hdr, "Sec-WebSocket-Version", version, sizeof version)) {
+        http_respond(c, 400, "Bad Request", NULL, NULL, "WebSocket upgrade required\n", 26);
+        return;
+    }
+    str_lower(upgrade);
+    if (!strstr(upgrade, "websocket") || strcmp(version, "13") != 0 || key[0] == 0) {
+        http_respond(c, 400, "Bad Request", NULL, NULL, "WebSocket upgrade required\n", 26);
+        return;
+    }
+
+    if (header_get(hdr, "Origin", origin, sizeof origin) && origin[0]) {
+        char oh[256] = {0}, hh[256] = {0};
+        origin_host(origin, oh, sizeof oh);
+        if (!header_get(hdr, "Host", host, sizeof host)) {
+            http_respond(c, 403, "Forbidden", NULL, NULL, "Origin rejected\n", 16);
+            return;
+        }
+        host_normalize(host, hh, sizeof hh);
+        if (oh[0] == 0 || strcmp(oh, hh) != 0) {
+            logmsg("rejecting websocket from %s: Origin %s host %s mismatch", c->ip, origin, hh);
+            http_respond(c, 403, "Forbidden", NULL, NULL, "Origin rejected\n", 16);
+            return;
+        }
+    }
+
+    char concat[256];
+    snprintf(concat, sizeof concat, "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
+    sha1_t sh;
+    uint8_t digest[20];
+    sha1_init(&sh);
+    sha1_update(&sh, (const uint8_t *)concat, strlen(concat));
+    sha1_final(&sh, digest);
+    char accept[64];
+    b64_encode(digest, sizeof digest, accept);
+
+    char resp[512];
+    int rn = snprintf(resp, sizeof resp,
+                      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      "Sec-WebSocket-Accept: %s\r\n\r\n",
+                      accept);
+    buf_append(&c->out, resp, (size_t)rn);
+    buf_consume(&c->in, hdr_len);
+    c->state = C_WS;
+    c->hello = false;
+    c->ready = false;
+    c->need_keyframe = false;
+    logmsg("websocket open: %s", c->ip);
+
+    char welcome[256];
+    snprintf(welcome, sizeof welcome,
+             "{\"proto\":1,\"server\":\"vdesk\",\"version\":\"%s\",\"session\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d}",
+             VDESK_VERSION, g_session, g_agent.width, g_agent.height, g_agent.cfg.fps);
+    ws_send_vds(c, VDS_WELCOME, 0, 0, welcome, strlen(welcome));
+
+    if (buf_pending(&c->in) > 0)
+        ws_process(c);
+}
+
+/* ---------------- VDS client -> server ---------------- */
+
+static int json_proto(const uint8_t *body, size_t len)
+{
+    char tmp[512];
+    size_t n = len < sizeof tmp - 1 ? len : sizeof tmp - 1;
+    memcpy(tmp, body, n);
+    tmp[n] = 0;
+    const char *p = strstr(tmp, "\"proto\"");
+    if (!p)
+        return -1;
+    p = strchr(p + 7, ':');
+    if (!p)
+        return -1;
+    p++;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (!(*p == '-' || (*p >= '0' && *p <= '9')))
+        return -1;
+    return atoi(p);
+}
+
+static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
+{
+    if (n < VDS_HDR_SIZE)
+        return;
+    uint8_t type = p[0];
+    uint32_t len = rd32(p + 4);
+    uint32_t seq = rd32(p + 8);
+    if (len > n - VDS_HDR_SIZE) {
+        ws_fail(c, 1002);
+        return;
+    }
+    const uint8_t *body = p + VDS_HDR_SIZE;
+
+    switch (type) {
+    case VDS_HELLO: {
+        int proto = json_proto(body, len);
+        if (proto != 1) {
+            send_error(c, "bad_proto", "unsupported protocol version");
+            ws_send_close(c, 1008);
+            return;
+        }
+        bool first = !c->hello;
+        c->hello = true;
+        c->ready = true;
+        c->need_keyframe = true;
+        send_config(c);
+        g_agent.cursor_dirty = true;
+        if (first)
+            logmsg("client %s ready (hello)", c->ip);
+        break;
+    }
+    case VDS_INPUT:
+        if (c->ready && len >= 1)
+            handle_input(body, len);
+        break;
+    case VDS_KEYFRAME_REQ:
+        if (c->ready)
+            c->need_keyframe = true;
+        break;
+    case VDS_SET_QUALITY:
+        /* reserved for adaptive quality (ignored in this version) */
+        break;
+    case VDS_PING:
+        ws_send_vds(c, VDS_PONG, 0, seq, body, len);
+        break;
+    default:
+        break;
+    }
+}
+
+/* ---------------- WebSocket frame processing ---------------- */
+
+static void ws_process(client_t *c)
+{
+    for (;;) {
+        size_t avail = buf_pending(&c->in);
+        if (avail < 2)
+            return;
+        const uint8_t *p = c->in.data + c->in.off;
+        if ((p[0] & 0x80) == 0) {
+            ws_fail(c, 1002);
+            return;
+        }
+        uint8_t opcode = p[0] & 0x0f;
+        bool masked = (p[1] & 0x80) != 0;
+        uint64_t plen = p[1] & 0x7f;
+        size_t pos = 2;
+        if (plen == 126) {
+            if (avail < 4)
+                return;
+            plen = ((uint64_t)p[2] << 8) | p[3];
+            pos = 4;
+        } else if (plen == 127) {
+            if (avail < 10)
+                return;
+            plen = 0;
+            for (int i = 0; i < 8; i++)
+                plen = (plen << 8) | p[2 + i];
+            pos = 10;
+        }
+        if (!masked) {
+            ws_fail(c, 1002);
+            return;
+        }
+        if (plen > MAX_CLIENT_MSG) {
+            ws_fail(c, 1009);
+            return;
+        }
+        if (avail < pos + 4 + plen)
+            return;
+        uint8_t mask[4] = { p[pos], p[pos + 1], p[pos + 2], p[pos + 3] };
+        pos += 4;
+        uint8_t *payload = c->in.data + c->in.off + pos;
+        for (size_t i = 0; i < (size_t)plen; i++)
+            payload[i] ^= mask[i & 3];
+
+        if (opcode == 0x2) {
+            size_t off = 0, n = (size_t)plen;
+            while (n - off >= VDS_HDR_SIZE) {
+                const uint8_t *fp = payload + off;
+                uint32_t flen = rd32(fp + 4);
+                if ((size_t)flen > n - off - VDS_HDR_SIZE) {
+                    ws_fail(c, 1002);
+                    break;
+                }
+                client_handle_vds(c, fp, VDS_HDR_SIZE + (size_t)flen);
+                if (c->state != C_WS)
+                    break;
+                off += VDS_HDR_SIZE + (size_t)flen;
+            }
+        } else if (opcode == 0x9) {
+            ws_send_raw(c, 0xA, payload, (size_t)plen);
+        } else if (opcode == 0x8) {
+            if (c->state == C_WS) {
+                if (plen >= 2)
+                    ws_send_raw(c, 0x8, payload, 2);
+                else
+                    ws_send_raw(c, 0x8, NULL, 0);
+                c->state = C_CLOSING;
+                c->closing_since = now_ms();
+            }
+        } else if (opcode == 0xA) {
+            /* WS-level pong: ignore */
+        } else {
+            ws_fail(c, 1003);
+        }
+        if (c->state == C_WS || c->state == C_CLOSING)
+            buf_consume(&c->in, pos + (size_t)plen);
+        if (c->state != C_WS)
+            return;
+    }
+}
+
+/* ---------------- client lifecycle ---------------- */
+
+static void release_all_input(agent_t *a);
+
+static void client_close(client_t *c, const char *reason)
+{
+    if (c->state == C_FREE)
+        return;
+    bool was_ready = c->ready;
+    logmsg("client %s closed (%s)", c->ip[0] ? c->ip : "?", reason);
+    if (c->fd >= 0)
+        close(c->fd);
+    free(c->in.data);
+    free(c->out.data);
+    memset(c, 0, sizeof *c);
+    c->fd = -1;
+    c->state = C_FREE;
+    if (was_ready && g_agent.dpy)
+        release_all_input(&g_agent);
+}
+
+static bool flush_client(client_t *c)
+{
+    while (buf_pending(&c->out) > 0) {
+        ssize_t n = write(c->fd, c->out.data + c->out.off, buf_pending(&c->out));
+        if (n > 0) {
+            buf_consume(&c->out, (size_t)n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return true;
+        client_close(c, "write error");
+        return false;
+    }
+    if (c->state == C_CLOSING) {
+        client_close(c, "done");
+        return false;
+    }
+    return true;
+}
+
+static bool client_read(client_t *c)
+{
+    uint8_t tmp[8192];
+    for (;;) {
+        ssize_t n = read(c->fd, tmp, sizeof tmp);
+        if (n > 0) {
+            if (!buf_append(&c->in, tmp, (size_t)n)) {
+                client_close(c, "oom");
+                return false;
+            }
+            if (buf_pending(&c->in) > 1024 * 1024) {
+                client_close(c, "input limit");
+                return false;
+            }
+            if (n < (ssize_t)sizeof tmp)
+                break;
+        } else if (n == 0) {
+            client_close(c, "peer closed");
+            return false;
+        } else if (errno == EINTR) {
+            continue;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            break;
+        } else {
+            client_close(c, "read error");
+            return false;
+        }
+    }
+    if (c->state == C_HTTP)
+        handle_http(c);
+    if (c->state == C_WS)
+        ws_process(c);
+    return c->state != C_FREE;
+}
+
+static void accept_clients(void)
+{
+    for (;;) {
+        struct sockaddr_in sa;
+        socklen_t sl = sizeof sa;
+        int fd = accept(g_listen_fd, (struct sockaddr *)&sa, &sl);
+        if (fd < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        int slot = -1;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            if (g_clients[i].state == C_FREE) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            close(fd);
+            continue;
+        }
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0)
+            fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        client_t *c = &g_clients[slot];
+        memset(c, 0, sizeof *c);
+        c->fd = fd;
+        c->state = C_HTTP;
+        c->created_ms = now_ms();
+        if (!inet_ntop(AF_INET, &sa.sin_addr, c->ip, sizeof c->ip))
+            strcpy(c->ip, "?");
+        logmsg("connection from %s:%u (slot %d)", c->ip, ntohs(sa.sin_port), slot);
+    }
+}
+
+/* ---------------- X11 capture + events ---------------- */
+
+static int on_x_error(Display *d, XErrorEvent *e)
+{
+    char buf[128];
+    XGetErrorText(d, e->error_code, buf, sizeof buf);
+    g_x_error = e->error_code;
+    logmsg("X error: %s (request %u.%u resource 0x%lx)", buf, e->request_code, e->minor_code,
+           (unsigned long)e->resourceid);
+    return 0;
+}
+
+static bool x_init(agent_t *a, const char *display_name)
+{
+    XSetErrorHandler(on_x_error);
+    a->dpy = XOpenDisplay(display_name);
+    if (!a->dpy) {
+        logmsg("cannot open X display %s", display_name);
+        return false;
+    }
+    a->screen = DefaultScreen(a->dpy);
+    a->root = RootWindow(a->dpy, a->screen);
+    a->width = DisplayWidth(a->dpy, a->screen);
+    a->height = DisplayHeight(a->dpy, a->screen);
+    int depth = DefaultDepth(a->dpy, a->screen);
+    Visual *vis = DefaultVisual(a->dpy, a->screen);
+    logmsg("X display %s: %dx%d depth %d", display_name, a->width, a->height, depth);
+    if (a->width < 64 || a->height < 64 || (a->width & 1) || (a->height & 1)) {
+        logmsg("unsupported X screen size %dx%d (must be even and >= 64)", a->width, a->height);
+        return false;
+    }
+    if (depth != 24) {
+        logmsg("unsupported X depth %d (expected 24)", depth);
+        return false;
+    }
+
+    if (XShmQueryExtension(a->dpy)) {
+        memset(&a->shminfo, 0, sizeof a->shminfo);
+        a->img = XShmCreateImage(a->dpy, vis, (unsigned int)depth, ZPixmap, NULL, &a->shminfo,
+                                 (unsigned int)a->width, (unsigned int)a->height);
+        if (a->img) {
+            size_t bytes = (size_t)a->img->bytes_per_line * (size_t)a->img->height;
+            a->shminfo.shmid = shmget(IPC_PRIVATE, bytes, IPC_CREAT | 0600);
+            if (a->shminfo.shmid >= 0) {
+                a->shminfo.shmaddr = (char *)shmat(a->shminfo.shmid, NULL, 0);
+                a->shminfo.readOnly = False;
+                if (a->shminfo.shmaddr != (char *)-1) {
+                    a->img->data = a->shminfo.shmaddr;
+                    g_x_error = 0;
+                    XShmAttach(a->dpy, &a->shminfo);
+                    XSync(a->dpy, False);
+                    if (g_x_error == 0) {
+                        a->use_shm = true;
+                        a->shm_attached = true;
+                        shmctl(a->shminfo.shmid, IPC_RMID, NULL);
+                    } else {
+                        shmdt(a->shminfo.shmaddr);
+                        a->shminfo.shmaddr = NULL;
+                        shmctl(a->shminfo.shmid, IPC_RMID, NULL);
+                        a->img->data = NULL;
+                        XDestroyImage(a->img);
+                        a->img = NULL;
+                    }
+                } else {
+                    a->shminfo.shmaddr = NULL;
+                    shmctl(a->shminfo.shmid, IPC_RMID, NULL);
+                    a->img->data = NULL;
+                    XDestroyImage(a->img);
+                    a->img = NULL;
+                }
+            } else {
+                a->img->data = NULL;
+                XDestroyImage(a->img);
+                a->img = NULL;
+            }
+        }
+        if (!a->use_shm)
+            logmsg("MIT-SHM unavailable; falling back to XGetImage");
+    }
+    if (!a->img) {
+        size_t bytes = (size_t)a->width * (size_t)a->height * 4;
+        char *buf = calloc(1, bytes);
+        if (!buf)
+            return false;
+        a->img = XCreateImage(a->dpy, vis, (unsigned int)depth, ZPixmap, 0, buf, (unsigned int)a->width,
+                              (unsigned int)a->height, 32, 0);
+        if (!a->img) {
+            free(buf);
+            return false;
+        }
+    }
+    if (a->img->bits_per_pixel != 32 || a->img->byte_order != LSBFirst) {
+        logmsg("unsupported X image format: bpp=%d byte_order=%d", a->img->bits_per_pixel, a->img->byte_order);
+        return false;
+    }
+
+    int err_base = 0;
+    if (XDamageQueryExtension(a->dpy, &a->damage_ev_base, &err_base)) {
+        a->damage = XDamageCreate(a->dpy, a->root, XDamageReportNonEmpty);
+        a->have_damage = (a->damage != None);
+    }
+    if (!a->have_damage)
+        logmsg("XDamage unavailable; falling back to continuous capture");
+
+    if (XFixesQueryExtension(a->dpy, &a->fixes_ev_base, &err_base)) {
+        int maj = 0, min = 0;
+        if (XFixesQueryVersion(a->dpy, &maj, &min) && maj >= 2) {
+            XFixesSelectCursorInput(a->dpy, a->root, XFixesDisplayCursorNotifyMask);
+            a->have_fixes = true;
+            a->cursor_dirty = true;
+        }
+    }
+    if (!a->have_fixes)
+        logmsg("XFixes cursor images unavailable; client falls back to its local pointer");
+
+    XSync(a->dpy, False);
+    a->cursor_x = -1;
+    a->cursor_y = -1;
+    return true;
+}
+
+static bool x_capture(agent_t *a)
+{
+    if (a->use_shm) {
+        if (XShmGetImage(a->dpy, a->root, a->img, 0, 0, AllPlanes))
+            return true;
+        logmsg("XShmGetImage failed");
+        return false;
+    }
+    XImage *im = XGetImage(a->dpy, a->root, 0, 0, (unsigned int)a->width, (unsigned int)a->height, AllPlanes,
+                           ZPixmap);
+    if (!im)
+        return false;
+    for (int y = 0; y < a->height; y++)
+        memcpy(a->img->data + (size_t)y * a->img->bytes_per_line, im->data + (size_t)y * im->bytes_per_line,
+               (size_t)a->width * 4);
+    XDestroyImage(im);
+    return true;
+}
+
+static void kmap_load(agent_t *a);
+
+static void x_handle_events(agent_t *a)
+{
+    while (XPending(a->dpy) > 0) {
+        XEvent ev;
+        XNextEvent(a->dpy, &ev);
+        if (a->have_damage && ev.type == a->damage_ev_base + XDamageNotify) {
+            XDamageNotifyEvent *de = (XDamageNotifyEvent *)&ev;
+            XDamageSubtract(a->dpy, de->damage, None, None);
+            a->dirty = true;
+            a->cleanup_sent = false;
+        } else if (a->have_fixes && ev.type == a->fixes_ev_base + XFixesCursorNotify) {
+            a->cursor_dirty = true;
+        } else if (ev.type == MappingNotify) {
+            XRefreshKeyboardMapping(&ev.xmapping);
+            if (a->kmap) {
+                XFree(a->kmap);
+                a->kmap = NULL;
+            }
+            a->kmap_per = 0;
+            a->kmap_count = 0;
+            kmap_load(a);
+        }
+    }
+}
+
+/* ---------------- keyboard mapping + XTest input ---------------- */
+
+static void kmap_free(agent_t *a)
+{
+    if (a->kmap) {
+        XFree(a->kmap);
+        a->kmap = NULL;
+    }
+    a->kmap_per = 0;
+    a->kmap_count = 0;
+}
+
+static void kmap_load(agent_t *a)
+{
+    kmap_free(a);
+    int per = 0;
+    KeySym *m = XGetKeyboardMapping(a->dpy, 8, 248, &per);
+    if (!m || per <= 0) {
+        if (m)
+            XFree(m);
+        a->kmap_at_ms = now_ms();
+        return;
+    }
+    a->kmap = m;
+    a->kmap_per = per;
+    a->kmap_count = 248;
+    a->kmap_at_ms = now_ms();
+}
+
+static bool kmap_find(agent_t *a, KeySym sym, KeyCode *kc_out, int *level_out)
+{
+    if (!a->kmap || sym == NoSymbol)
+        return false;
+    int lim = a->kmap_per < 2 ? a->kmap_per : 2;
+    for (int i = 0; i < a->kmap_count; i++) {
+        int kc = i + 8;
+        if (kc == (int)a->spare_kc)
+            continue;
+        const KeySym *syms = a->kmap + (size_t)i * (size_t)a->kmap_per;
+        for (int l = 0; l < lim; l++) {
+            if (syms[l] == sym) {
+                *kc_out = (KeyCode)kc;
+                *level_out = l;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static KeyCode find_spare_kc(agent_t *a)
+{
+    if (a->spare_kc)
+        return a->spare_kc;
+    if (!a->kmap)
+        return 0;
+    int lim = a->kmap_per < 2 ? a->kmap_per : 2;
+    for (int kc = 255; kc >= 8; kc--) {
+        int idx = kc - 8;
+        if (idx >= a->kmap_count)
+            continue;
+        if (kc == (int)a->shift_l)
+            continue;
+        const KeySym *syms = a->kmap + (size_t)idx * (size_t)a->kmap_per;
+        bool used = false;
+        for (int l = 0; l < lim; l++) {
+            if (syms[l] != NoSymbol) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) {
+            a->spare_kc = (KeyCode)kc;
+            return a->spare_kc;
+        }
+    }
+    return 0;
+}
+
+static void lock_group0(agent_t *a)
+{
+    XkbStateRec st;
+    if (XkbGetState(a->dpy, XkbUseCoreKbd, &st) == Success && st.group != 0)
+        XkbLockGroup(a->dpy, XkbUseCoreKbd, 0);
+}
+
+static void tap_unicode(agent_t *a, KeySym sym)
+{
+    if (!a->kmap)
+        kmap_load(a);
+    KeyCode kc = find_spare_kc(a);
+    if (!kc) {
+        logmsg("no spare keycode available for keysym 0x%lx", (unsigned long)sym);
+        return;
+    }
+    if (sym != a->spare_sym) {
+        XChangeKeyboardMapping(a->dpy, (int)kc, 1, &sym, 1);
+        XSync(a->dpy, False);
+        a->spare_sym = sym;
+    }
+    lock_group0(a);
+    XTestFakeKeyEvent(a->dpy, (unsigned int)kc, True, CurrentTime);
+    XTestFakeKeyEvent(a->dpy, (unsigned int)kc, False, CurrentTime);
+    XFlush(a->dpy);
+}
+
+static void do_key(agent_t *a, KeySym sym, bool down)
+{
+    if (sym == NoSymbol)
+        return;
+    if (!a->kmap)
+        kmap_load(a);
+
+    if (sym == XK_Shift_L || sym == XK_Shift_R) {
+        if (a->shift_client_down == down)
+            return;
+        KeyCode kc = 0;
+        int level = 0;
+        if (!kmap_find(a, sym, &kc, &level))
+            return;
+        if (down && a->synth_shift_held) {
+            XTestFakeKeyEvent(a->dpy, (unsigned int)a->shift_l, False, CurrentTime);
+            a->synth_shift_held = false;
+            for (int i = 0; i < 256; i++)
+                a->ksynth_shift[i] = false;
+        }
+        a->shift_client_down = down;
+        XTestFakeKeyEvent(a->dpy, (unsigned int)kc, down ? True : False, CurrentTime);
+        XFlush(a->dpy);
+        return;
+    }
+
+    KeyCode kc = 0;
+    int level = 0;
+    bool found = kmap_find(a, sym, &kc, &level);
+    if (!found && a->kmap_at_ms > 0 && now_ms() - a->kmap_at_ms > 1500) {
+        /* setxkbmap may have finished after the agent started */
+        kmap_load(a);
+        found = kmap_find(a, sym, &kc, &level);
+    }
+
+    if (!down) {
+        if (!found || !a->kdown[kc])
+            return;
+        XTestFakeKeyEvent(a->dpy, (unsigned int)kc, False, CurrentTime);
+        a->kdown[kc] = false;
+        if (a->ksynth_shift[kc]) {
+            a->ksynth_shift[kc] = false;
+            bool any = false;
+            for (int i = 0; i < 256; i++) {
+                if (a->ksynth_shift[i] && a->kdown[i]) {
+                    any = true;
+                    break;
+                }
+            }
+            if (!any && a->synth_shift_held) {
+                XTestFakeKeyEvent(a->dpy, (unsigned int)a->shift_l, False, CurrentTime);
+                a->synth_shift_held = false;
+            }
+        }
+        XFlush(a->dpy);
+        return;
+    }
+
+    if (found) {
+        if (a->kdown[kc])
+            return; /* duplicate keydown (auto-repeat) is handled by the X server */
+        if (!a->shift_l) {
+            int lv = 0;
+            kmap_find(a, XK_Shift_L, &a->shift_l, &lv);
+        }
+        bool need_shift = (level == 1) && !a->shift_client_down;
+        if (need_shift && !a->synth_shift_held && a->shift_l) {
+            XTestFakeKeyEvent(a->dpy, (unsigned int)a->shift_l, True, CurrentTime);
+            a->synth_shift_held = true;
+        }
+        lock_group0(a);
+        XTestFakeKeyEvent(a->dpy, (unsigned int)kc, True, CurrentTime);
+        a->kdown[kc] = true;
+        a->ksynth_shift[kc] = need_shift;
+        XFlush(a->dpy);
+        return;
+    }
+
+    /* Not in the X layout (Arabic, other Unicode, unmapped keysyms): tap via spare keycode. */
+    if (sym >= 0x20)
+        tap_unicode(a, sym);
+}
+
+static void clamp_coords(agent_t *a, int *x, int *y)
+{
+    if (*x < 0)
+        *x = 0;
+    if (*y < 0)
+        *y = 0;
+    if (*x >= a->width)
+        *x = a->width - 1;
+    if (*y >= a->height)
+        *y = a->height - 1;
+}
+
+static void release_all_input(agent_t *a)
+{
+    if (!a->dpy)
+        return;
+    bool any = false;
+    for (int kc = 0; kc < 256; kc++) {
+        if (a->kdown[kc]) {
+            XTestFakeKeyEvent(a->dpy, (unsigned int)kc, False, CurrentTime);
+            a->kdown[kc] = false;
+            any = true;
+        }
+        a->ksynth_shift[kc] = false;
+    }
+    if (a->synth_shift_held && a->shift_l) {
+        XTestFakeKeyEvent(a->dpy, (unsigned int)a->shift_l, False, CurrentTime);
+        any = true;
+    }
+    a->synth_shift_held = false;
+    if (a->shift_client_down) {
+        KeyCode kc = 0;
+        int lv = 0;
+        if (kmap_find(a, XK_Shift_L, &kc, &lv))
+            XTestFakeKeyEvent(a->dpy, (unsigned int)kc, False, CurrentTime);
+        if (kmap_find(a, XK_Shift_R, &kc, &lv))
+            XTestFakeKeyEvent(a->dpy, (unsigned int)kc, False, CurrentTime);
+        a->shift_client_down = false;
+        any = true;
+    }
+    for (int b = 1; b <= 7; b++) {
+        if (a->buttons_down & (1u << b)) {
+            XTestFakeButtonEvent(a->dpy, (unsigned int)b, False, CurrentTime);
+            any = true;
+        }
+    }
+    a->buttons_down = 0;
+    if (any)
+        XFlush(a->dpy);
+}
+
+static void handle_input(const uint8_t *p, size_t n)
+{
+    agent_t *a = &g_agent;
+    uint8_t kind = p[0];
+    if (kind == INPUT_MOVE && n >= 5) {
+        int x = rd16(p + 1), y = rd16(p + 3);
+        clamp_coords(a, &x, &y);
+        XTestFakeMotionEvent(a->dpy, a->screen, x, y, CurrentTime);
+        XFlush(a->dpy);
+    } else if (kind == INPUT_BUTTON && n >= 7) {
+        uint8_t button = p[1], down = p[2];
+        int x = rd16(p + 3), y = rd16(p + 5);
+        clamp_coords(a, &x, &y);
+        if (button >= 1 && button <= 7) {
+            XTestFakeMotionEvent(a->dpy, a->screen, x, y, CurrentTime);
+            XTestFakeButtonEvent(a->dpy, (unsigned int)button, down ? True : False, CurrentTime);
+            if (button <= 7) {
+                if (down)
+                    a->buttons_down |= (1u << button);
+                else
+                    a->buttons_down &= ~(1u << button);
+            }
+            XFlush(a->dpy);
+        }
+    } else if (kind == INPUT_KEY && n >= 8) {
+        uint8_t down = p[1];
+        KeySym sym = (KeySym)rd32(p + 4);
+        do_key(a, sym, down != 0);
+    }
+}
+
+/* ---------------- cursor ---------------- */
+
+static void send_cursor(agent_t *a, bool include_image)
+{
+    int px = a->cursor_x, py = a->cursor_y;
+    Window rr, cr;
+    int rx = px, ry = py, wx = 0, wy = 0;
+    unsigned int mask = 0;
+    if (XQueryPointer(a->dpy, a->root, &rr, &cr, &rx, &ry, &wx, &wy, &mask)) {
+        px = rx;
+        py = ry;
+    }
+    if (px < 0)
+        px = 0;
+    if (py < 0)
+        py = 0;
+    a->cursor_x = px;
+    a->cursor_y = py;
+
+    bool any = false;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state == C_WS && c->ready) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) {
+        a->cursor_dirty = false;
+        return;
+    }
+
+    uint8_t flags = 0;
+    int w = 0, h = 0, hx = 0, hy = 0;
+    uint8_t *pixels = NULL;
+    size_t pix_bytes = 0;
+    if (include_image && a->have_fixes) {
+        XFixesCursorImage *ci = XFixesGetCursorImage(a->dpy);
+        if (ci) {
+            if (ci->width > 0 && ci->height > 0 && ci->width <= 128 && ci->height <= 128) {
+                w = ci->width;
+                h = ci->height;
+                hx = ci->xhot;
+                hy = ci->yhot;
+                pix_bytes = (size_t)w * (size_t)h * 4;
+                pixels = malloc(pix_bytes);
+                if (pixels) {
+                    for (int i = 0; i < w * h; i++) {
+                        uint32_t v = (uint32_t)ci->pixels[i];
+                        memcpy(pixels + (size_t)i * 4, &v, 4);
+                    }
+                    flags |= VDS_CURSOR_HAS_IMAGE;
+                } else {
+                    pix_bytes = 0;
+                }
+            }
+            XFree(ci);
+        }
+    }
+
+    uint8_t hdr[12];
+    wr16(hdr + 0, (uint16_t)px);
+    wr16(hdr + 2, (uint16_t)py);
+    wr16(hdr + 4, (uint16_t)hx);
+    wr16(hdr + 6, (uint16_t)hy);
+    wr16(hdr + 8, (uint16_t)w);
+    wr16(hdr + 10, (uint16_t)h);
+    size_t plen = 12 + pix_bytes;
+    uint8_t *pl = malloc(plen);
+    if (pl) {
+        memcpy(pl, hdr, 12);
+        if (pix_bytes)
+            memcpy(pl + 12, pixels, pix_bytes);
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            client_t *c = &g_clients[i];
+            if (c->state == C_WS && c->ready) {
+                if (buf_pending(&c->out) < HARD_LIMIT)
+                    ws_send_vds(c, VDS_CURSOR, flags, 0, pl, plen);
+            }
+        }
+        free(pl);
+    }
+    free(pixels);
+    a->cursor_dirty = false;
+}
+
+/* ---------------- BGRX -> I420 conversion ---------------- */
+
+static inline uint8_t clamp8(int v, int lo, int hi)
+{
+    return (uint8_t)(v < lo ? lo : (v > hi ? hi : v));
+}
+
+static void convert_i420(const uint8_t *src, int src_stride, int W, int H, uint8_t *yp, int ystride,
+                         uint8_t *up, int ustride, uint8_t *vp, int vstride)
+{
+    for (int y = 0; y < H; y += 2) {
+        const uint32_t *s0 = (const uint32_t *)(src + (size_t)y * (size_t)src_stride);
+        const uint32_t *s1 = (const uint32_t *)(src + (size_t)(y + 1) * (size_t)src_stride);
+        uint8_t *y0 = yp + (size_t)y * (size_t)ystride;
+        uint8_t *y1 = y0 + ystride;
+        uint8_t *u = up + (size_t)(y >> 1) * (size_t)ustride;
+        uint8_t *v = vp + (size_t)(y >> 1) * (size_t)vstride;
+        for (int x = 0; x < W; x += 2) {
+            uint32_t p00 = s0[x], p01 = s0[x + 1], p10 = s1[x], p11 = s1[x + 1];
+            int b00 = (int)(p00 & 0xff), g00 = (int)((p00 >> 8) & 0xff), r00 = (int)((p00 >> 16) & 0xff);
+            int b01 = (int)(p01 & 0xff), g01 = (int)((p01 >> 8) & 0xff), r01 = (int)((p01 >> 16) & 0xff);
+            int b10 = (int)(p10 & 0xff), g10 = (int)((p10 >> 8) & 0xff), r10 = (int)((p10 >> 16) & 0xff);
+            int b11 = (int)(p11 & 0xff), g11 = (int)((p11 >> 8) & 0xff), r11 = (int)((p11 >> 16) & 0xff);
+
+            y0[x] = clamp8(((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16, 16, 235);
+            y0[x + 1] = clamp8(((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16, 16, 235);
+            y1[x] = clamp8(((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16, 16, 235);
+            y1[x + 1] = clamp8(((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16, 16, 235);
+
+            int rs = r00 + r01 + r10 + r11;
+            int gs = g00 + g01 + g10 + g11;
+            int bs = b00 + b01 + b10 + b11;
+            int uu = ((-26 * rs - 87 * gs + 112 * bs + 512) >> 10) + 128;
+            int vv = ((112 * rs - 102 * gs - 10 * bs + 512) >> 10) + 128;
+            u[x >> 1] = clamp8(uu, 16, 240);
+            v[x >> 1] = clamp8(vv, 16, 240);
+        }
+    }
+}
+
+/* ---------------- x264 encoder ---------------- */
+
+static bool enc_init(agent_t *a)
+{
+    x264_param_t *p = &a->param;
+    if (x264_param_default_preset(p, a->cfg.preset, "zerolatency") != 0) {
+        logmsg("x264: cannot apply preset '%s'", a->cfg.preset);
+        return false;
+    }
+    p->i_width = a->width;
+    p->i_height = a->height;
+    p->i_csp = X264_CSP_I420;
+    p->i_fps_num = (uint32_t)a->cfg.fps;
+    p->i_fps_den = 1;
+    p->b_vfr_input = 0;
+    p->i_threads = a->cfg.threads;
+    p->b_sliced_threads = 1;
+    p->i_keyint_max = a->cfg.keyint;
+    p->i_keyint_min = a->cfg.keyint;
+    p->i_scenecut_threshold = 0;
+    p->i_bframe = 0;
+    p->b_open_gop = 0;
+    p->b_annexb = 0;
+    p->b_repeat_headers = 0;
+    p->i_sps_id = 0;
+    p->b_aud = 0;
+    p->rc.i_rc_method = X264_RC_CRF;
+    p->rc.f_rf_constant = (float)a->cfg.crf;
+    p->rc.f_rf_constant_max = (float)(a->cfg.crf + 8);
+    p->rc.i_vbv_max_bitrate = a->cfg.maxrate;
+    p->rc.i_vbv_buffer_size = a->cfg.maxrate;
+    p->rc.b_mb_tree = 0;
+    p->i_log_level = X264_LOG_ERROR;
+    if (x264_param_apply_profile(p, "baseline") != 0) {
+        logmsg("x264: cannot apply baseline profile");
+        return false;
+    }
+    a->enc = x264_encoder_open(p);
+    if (!a->enc) {
+        logmsg("x264: encoder open failed");
+        return false;
+    }
+
+    x264_nal_t *nals = NULL;
+    int ncount = 0;
+    if (x264_encoder_headers(a->enc, &nals, &ncount) < 0) {
+        logmsg("x264: cannot read stream headers");
+        return false;
+    }
+    for (int i = 0; i < ncount; i++) {
+        const uint8_t *d = nals[i].p_payload;
+        int n = nals[i].i_payload;
+        if (n < 5)
+            continue;
+        int nal_type = d[4] & 0x1f;
+        if (nal_type == 7 && n - 4 <= (int)sizeof(a->sps)) {
+            memcpy(a->sps, d + 4, (size_t)(n - 4));
+            a->sps_len = n - 4;
+        } else if (nal_type == 8 && n - 4 <= (int)sizeof(a->pps)) {
+            memcpy(a->pps, d + 4, (size_t)(n - 4));
+            a->pps_len = n - 4;
+        }
+    }
+    if (!a->sps_len || !a->pps_len) {
+        logmsg("x264: SPS/PPS missing from stream headers");
+        return false;
+    }
+    if ((size_t)(8 + a->sps_len + 3 + a->pps_len) > sizeof a->avcc) {
+        logmsg("x264: avcC description too large");
+        return false;
+    }
+    uint8_t *av = a->avcc;
+    av[0] = 1;
+    av[1] = a->sps[1];
+    av[2] = a->sps[2];
+    av[3] = a->sps[3];
+    av[4] = 0xff;
+    av[5] = 0xe1;
+    wr16(av + 6, (uint16_t)a->sps_len);
+    memcpy(av + 8, a->sps, (size_t)a->sps_len);
+    size_t o = 8 + (size_t)a->sps_len;
+    av[o++] = 1;
+    wr16(av + o, (uint16_t)a->pps_len);
+    o += 2;
+    memcpy(av + o, a->pps, (size_t)a->pps_len);
+    o += (size_t)a->pps_len;
+    a->avcc_len = o;
+
+    if (x264_picture_alloc(&a->pic_in, X264_CSP_I420, a->width, a->height) < 0) {
+        logmsg("x264: picture alloc failed");
+        return false;
+    }
+    a->pic_inited = true;
+    a->pic_in.i_type = X264_TYPE_KEYFRAME;
+    a->pic_in.i_pts = 0;
+    a->pic_out.i_pts = 0;
+    logmsg("x264 ready: preset=%s crf=%d maxrate=%dkbps threads=%d keyint=%d profile=%02x%02x%02x avcC=%zu bytes",
+           a->cfg.preset, a->cfg.crf, a->cfg.maxrate, a->cfg.threads, a->cfg.keyint, av[1], av[2], av[3],
+           a->avcc_len);
+    return true;
+}
+
+static bool encode_frame(agent_t *a, bool force_idr, bool *out_key, const uint8_t **out_data, size_t *out_len)
+{
+    if (!x_capture(a))
+        return false;
+    convert_i420((const uint8_t *)a->img->data, a->img->bytes_per_line, a->width, a->height,
+                 a->pic_in.img.plane[0], a->pic_in.img.i_stride[0], a->pic_in.img.plane[1],
+                 a->pic_in.img.i_stride[1], a->pic_in.img.plane[2], a->pic_in.img.i_stride[2]);
+    a->pic_in.i_type = force_idr ? X264_TYPE_KEYFRAME : X264_TYPE_AUTO;
+    a->pic_in.i_pts = a->pts++;
+
+    x264_nal_t *nals = NULL;
+    int ncount = 0;
+    int sz = x264_encoder_encode(a->enc, &nals, &ncount, &a->pic_in, &a->pic_out);
+    if (sz < 0) {
+        logmsg("x264_encoder_encode failed (%d)", sz);
+        return false;
+    }
+    if (sz == 0)
+        return false;
+    size_t need = 0;
+    for (int i = 0; i < ncount; i++) {
+        if (nals[i].i_payload > 0)
+            need += (size_t)nals[i].i_payload;
+    }
+    if (need == 0)
+        return false;
+    if (need > a->enc_out_cap) {
+        uint8_t *nb = realloc(a->enc_out, need);
+        if (!nb)
+            return false;
+        a->enc_out = nb;
+        a->enc_out_cap = need;
+    }
+    size_t pos = 0;
+    for (int i = 0; i < ncount; i++) {
+        if (nals[i].i_payload > 0) {
+            memcpy(a->enc_out + pos, nals[i].p_payload, (size_t)nals[i].i_payload);
+            pos += (size_t)nals[i].i_payload;
+        }
+    }
+    *out_key = a->pic_out.b_keyframe != 0;
+    *out_data = a->enc_out;
+    *out_len = pos;
+    return true;
+}
+
+static void broadcast_video(agent_t *a, bool is_key, bool cleanup, const uint8_t *data, size_t len)
+{
+    uint8_t flags = (uint8_t)((is_key ? VDS_FLAG_KEY : 0) | (cleanup ? VDS_FLAG_CLEANUP : 0));
+    uint32_t seq = ++a->video_seq;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready)
+            continue;
+        size_t pending = buf_pending(&c->out);
+        if (is_key) {
+            if (pending <= KEY_WATER) {
+                ws_send_vds(c, VDS_VIDEO, flags, seq, data, len);
+                c->need_keyframe = false;
+            } else {
+                c->need_keyframe = true;
+            }
+        } else if (!c->need_keyframe) {
+            if (pending <= HIGH_WATER) {
+                ws_send_vds(c, VDS_VIDEO, flags, seq, data, len);
+            } else {
+                c->need_keyframe = true;
+            }
+        }
+        if (buf_pending(&c->out) > HARD_LIMIT)
+            client_close(c, "slow consumer");
+    }
+}
+
+/* ---------------- shutdown ---------------- */
+
+static void agent_cleanup(agent_t *a)
+{
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (g_clients[i].state != C_FREE)
+            client_close(&g_clients[i], "shutdown");
+    }
+    if (a->enc) {
+        x264_encoder_close(a->enc);
+        a->enc = NULL;
+    }
+    if (a->pic_inited) {
+        x264_picture_clean(&a->pic_in);
+        a->pic_inited = false;
+    }
+    free(a->enc_out);
+    a->enc_out = NULL;
+    if (a->kmap) {
+        XFree(a->kmap);
+        a->kmap = NULL;
+    }
+    if (a->dpy) {
+        if (a->have_damage && a->damage)
+            XDamageDestroy(a->dpy, a->damage);
+        if (a->img) {
+            if (a->use_shm && a->shm_attached) {
+                XShmDetach(a->dpy, &a->shminfo);
+                XSync(a->dpy, False);
+                XDestroyImage(a->img);
+                shmdt(a->shminfo.shmaddr);
+            } else {
+                XDestroyImage(a->img);
+            }
+            a->img = NULL;
+        }
+        XCloseDisplay(a->dpy);
+        a->dpy = NULL;
+    }
+}
+
+/* ---------------- main ---------------- */
+
+static void usage(const char *prog)
+{
+    fprintf(stderr,
+            "usage: %s [--display :1] [--listen 127.0.0.1:6090] [--fps N] [--crf N] [--preset NAME]\n"
+            "          [--maxrate KBPS] [--threads N] [--idle-ms MS] [--keyint FRAMES]\n",
+            prog);
+}
+
+static int env_int(const char *name, int def)
+{
+    const char *v = getenv(name);
+    if (!v || !*v)
+        return def;
+    char *end = NULL;
+    long x = strtol(v, &end, 10);
+    if (end == v)
+        return def;
+    return (int)x;
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    g_start_ms = now_ms();
+    random_hex(g_session, 8);
+
+    agent_t *a = &g_agent;
+    memset(a, 0, sizeof *a);
+    static char g_listen_buf[128];
+    a->cfg.display = getenv("VDESK_DISPLAY");
+    if (!a->cfg.display || !*a->cfg.display)
+        a->cfg.display = ":1";
+    a->cfg.listen_host = "127.0.0.1";
+    a->cfg.port = env_int("VDESK_PORT", 6090);
+    a->cfg.fps = env_int("VDESK_FPS", 30);
+    a->cfg.crf = env_int("VDESK_CRF", 22);
+    a->cfg.maxrate = env_int("VDESK_MAXRATE_KBPS", 6000);
+    a->cfg.threads = env_int("VDESK_THREADS", 2);
+    a->cfg.idle_ms = env_int("VDESK_IDLE_MS", 350);
+    a->cfg.keyint = env_int("VDESK_KEYINT", 0);
+    a->cfg.preset = getenv("VDESK_PRESET");
+    if (!a->cfg.preset || !*a->cfg.preset)
+        a->cfg.preset = "superfast";
+
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
+            usage(argv[0]);
+            return 0;
+        } else if (strcmp(arg, "--display") == 0 && i + 1 < argc) {
+            a->cfg.display = argv[++i];
+        } else if (strcmp(arg, "--listen") == 0 && i + 1 < argc) {
+            snprintf(g_listen_buf, sizeof g_listen_buf, "%s", argv[++i]);
+            char *colon = strrchr(g_listen_buf, ':');
+            if (colon) {
+                *colon = 0;
+                a->cfg.listen_host = g_listen_buf;
+                a->cfg.port = atoi(colon + 1);
+            } else {
+                a->cfg.port = atoi(g_listen_buf);
+                a->cfg.listen_host = "127.0.0.1";
+            }
+        } else if (strcmp(arg, "--fps") == 0 && i + 1 < argc) {
+            a->cfg.fps = atoi(argv[++i]);
+        } else if (strcmp(arg, "--crf") == 0 && i + 1 < argc) {
+            a->cfg.crf = atoi(argv[++i]);
+        } else if (strcmp(arg, "--preset") == 0 && i + 1 < argc) {
+            a->cfg.preset = argv[++i];
+        } else if (strcmp(arg, "--maxrate") == 0 && i + 1 < argc) {
+            a->cfg.maxrate = atoi(argv[++i]);
+        } else if (strcmp(arg, "--threads") == 0 && i + 1 < argc) {
+            a->cfg.threads = atoi(argv[++i]);
+        } else if (strcmp(arg, "--idle-ms") == 0 && i + 1 < argc) {
+            a->cfg.idle_ms = atoi(argv[++i]);
+        } else if (strcmp(arg, "--keyint") == 0 && i + 1 < argc) {
+            a->cfg.keyint = atoi(argv[++i]);
+        } else {
+            fprintf(stderr, "unknown or incomplete option: %s\n", arg);
+            usage(argv[0]);
+            return 2;
+        }
+    }
+
+    if (a->cfg.fps < 1)
+        a->cfg.fps = 1;
+    if (a->cfg.fps > 60)
+        a->cfg.fps = 60;
+    if (a->cfg.crf < 0)
+        a->cfg.crf = 0;
+    if (a->cfg.crf > 51)
+        a->cfg.crf = 51;
+    if (a->cfg.maxrate < 300)
+        a->cfg.maxrate = 300;
+    if (a->cfg.threads < 1)
+        a->cfg.threads = 1;
+    if (a->cfg.threads > 8)
+        a->cfg.threads = 8;
+    if (a->cfg.idle_ms < 100)
+        a->cfg.idle_ms = 100;
+    if (a->cfg.idle_ms > 10000)
+        a->cfg.idle_ms = 10000;
+    if (a->cfg.keyint <= 0)
+        a->cfg.keyint = a->cfg.fps * 2;
+    if (a->cfg.keyint < a->cfg.fps)
+        a->cfg.keyint = a->cfg.fps;
+    if (a->cfg.port < 1 || a->cfg.port > 65535) {
+        logmsg("invalid port %d", a->cfg.port);
+        return 2;
+    }
+
+    signal(SIGPIPE, SIG_IGN);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        g_clients[i].fd = -1;
+        g_clients[i].state = C_FREE;
+    }
+
+    if (!x_init(a, a->cfg.display))
+        return 1;
+    kmap_load(a);
+    if (!enc_init(a)) {
+        agent_cleanup(a);
+        return 1;
+    }
+
+    g_listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (g_listen_fd < 0) {
+        logmsg("socket() failed: %s", strerror(errno));
+        agent_cleanup(a);
+        return 1;
+    }
+    int one = 1;
+    setsockopt(g_listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    int fl = fcntl(g_listen_fd, F_GETFL, 0);
+    if (fl >= 0)
+        fcntl(g_listen_fd, F_SETFL, fl | O_NONBLOCK);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)a->cfg.port);
+    if (inet_pton(AF_INET, a->cfg.listen_host, &addr.sin_addr) != 1) {
+        logmsg("invalid listen host '%s'", a->cfg.listen_host);
+        agent_cleanup(a);
+        return 1;
+    }
+    if (bind(g_listen_fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
+        logmsg("bind %s:%d failed: %s", a->cfg.listen_host, a->cfg.port, strerror(errno));
+        agent_cleanup(a);
+        return 1;
+    }
+    if (listen(g_listen_fd, 16) < 0) {
+        logmsg("listen() failed: %s", strerror(errno));
+        agent_cleanup(a);
+        return 1;
+    }
+
+    a->dirty = true;
+    a->stat_start_ms = now_ms();
+    logmsg("vdesk-agent %s ready: session=%s display=%s screen=%dx%d listen=%s:%d fps=%d",
+           VDESK_VERSION, g_session, a->cfg.display, a->width, a->height, a->cfg.listen_host, a->cfg.port,
+           a->cfg.fps);
+
+    struct pollfd pfds[2 + MAX_CLIENTS];
+    int pmap[2 + MAX_CLIENTS];
+
+    while (!g_stop) {
+        int64_t now = now_ms();
+        x_handle_events(a);
+        if (!a->have_damage) {
+            a->dirty = true;
+            a->cleanup_sent = false;
+        }
+
+        bool any_ready = false, any_need_key = false;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            client_t *c = &g_clients[i];
+            if (c->state == C_WS && c->ready) {
+                any_ready = true;
+                if (c->need_keyframe && buf_pending(&c->out) <= HIGH_WATER)
+                    any_need_key = true;
+            }
+        }
+
+        if (any_ready && now >= a->retry_after_ms) {
+            bool do_encode = false, force_idr = false, cleanup_flag = false;
+            if (a->dirty) {
+                if (now >= a->next_frame_ms) {
+                    do_encode = true;
+                    force_idr = any_need_key || a->pts == 0;
+                }
+            } else if (any_need_key) {
+                do_encode = true;
+                force_idr = true;
+            } else if (!a->cleanup_sent && a->last_frame_ms > 0 &&
+                       now - a->last_frame_ms >= a->cfg.idle_ms) {
+                do_encode = true;
+                force_idr = true;
+                cleanup_flag = true;
+            }
+            if (do_encode) {
+                double t0 = mono_sec();
+                bool is_key = false;
+                const uint8_t *data = NULL;
+                size_t len = 0;
+                bool was_dirty = a->dirty;
+                if (encode_frame(a, force_idr, &is_key, &data, &len)) {
+                    double dt = mono_sec() - t0;
+                    broadcast_video(a, is_key, cleanup_flag, data, len);
+                    a->last_frame_ms = now_ms();
+                    a->next_frame_ms = now + 1000 / a->cfg.fps;
+                    a->dirty = false;
+                    a->cleanup_sent = cleanup_flag || (!was_dirty && is_key);
+                    a->total_frames++;
+                    if (is_key)
+                        a->total_keys++;
+                    a->stat_frames++;
+                    a->stat_bytes += len;
+                    if (is_key)
+                        a->stat_keys++;
+                    a->stat_enc_s += dt;
+                    if (a->pts == 1)
+                        logmsg("first frame: %s %zu bytes encoded in %.1f ms", is_key ? "IDR" : "P", len,
+                               dt * 1000.0);
+                } else {
+                    a->retry_after_ms = now + 200;
+                }
+            }
+        }
+
+        if (now - a->stat_start_ms >= 10000) {
+            if (a->stat_frames > 0) {
+                double el = (double)(now - a->stat_start_ms) / 1000.0;
+                int ready_n = 0;
+                size_t maxq = 0;
+                for (int i = 0; i < MAX_CLIENTS; i++) {
+                    client_t *c = &g_clients[i];
+                    if (c->state == C_WS && c->ready) {
+                        ready_n++;
+                        size_t q = buf_pending(&c->out);
+                        if (q > maxq)
+                            maxq = q;
+                    }
+                }
+                logmsg("stats: %.1f fps, %.0f kbps, %llu frames (%llu IDR), enc avg %.1f ms, clients %d, maxq %zu",
+                       (double)a->stat_frames / el, (double)a->stat_bytes * 8.0 / el / 1000.0,
+                       (unsigned long long)a->stat_frames, (unsigned long long)a->stat_keys,
+                       a->stat_enc_s * 1000.0 / (double)a->stat_frames, ready_n, maxq);
+            }
+            a->stat_start_ms = now;
+            a->stat_frames = 0;
+            a->stat_bytes = 0;
+            a->stat_keys = 0;
+            a->stat_enc_s = 0.0;
+        }
+
+        /* cursor shape / position updates */
+        if (any_ready) {
+            int px = a->cursor_x, py = a->cursor_y;
+            Window rr, cr;
+            int rx = px, ry = py, wx = 0, wy = 0;
+            unsigned int mask = 0;
+            if (XQueryPointer(a->dpy, a->root, &rr, &cr, &rx, &ry, &wx, &wy, &mask)) {
+                px = rx;
+                py = ry;
+            }
+            bool changed = (px != a->cursor_x || py != a->cursor_y);
+            if (a->cursor_dirty || changed)
+                send_cursor(a, a->cursor_dirty);
+        }
+
+        /* flush queued data before sleeping */
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            client_t *c = &g_clients[i];
+            if (c->state == C_WS || c->state == C_CLOSING)
+                flush_client(c);
+        }
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            client_t *c = &g_clients[i];
+            if (c->state == C_CLOSING && now_ms() - c->closing_since > 5000)
+                client_close(c, "close timeout");
+            else if (c->state == C_HTTP && now_ms() - c->created_ms > 30000)
+                client_close(c, "http timeout");
+        }
+
+        int nfds = 0;
+        pfds[nfds].fd = g_listen_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+        pfds[nfds].fd = ConnectionNumber(a->dpy);
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+        int client_start = nfds;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            client_t *c = &g_clients[i];
+            if (c->state == C_FREE)
+                continue;
+            pfds[nfds].fd = c->fd;
+            pfds[nfds].events = (short)(POLLIN | (buf_pending(&c->out) > 0 ? POLLOUT : 0));
+            pfds[nfds].revents = 0;
+            pmap[nfds] = i;
+            nfds++;
+        }
+
+        /* compute poll timeout from pending work */
+        int64_t n2 = now_ms();
+        int64_t deadline = n2 + 1000;
+        bool rdy2 = false, needk2 = false;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            client_t *c = &g_clients[i];
+            if (c->state == C_WS && c->ready) {
+                rdy2 = true;
+                if (c->need_keyframe && buf_pending(&c->out) <= HIGH_WATER)
+                    needk2 = true;
+            }
+        }
+        if (rdy2) {
+            if (a->dirty) {
+                int64_t d = a->next_frame_ms;
+                if (a->retry_after_ms > d)
+                    d = a->retry_after_ms;
+                if (d < deadline)
+                    deadline = d;
+            } else if (needk2) {
+                if (a->retry_after_ms < deadline)
+                    deadline = a->retry_after_ms;
+            } else if (!a->cleanup_sent && a->last_frame_ms > 0) {
+                int64_t d = a->last_frame_ms + a->cfg.idle_ms;
+                if (d < deadline)
+                    deadline = d;
+            }
+        }
+        int timeout = (int)(deadline - n2);
+        if (timeout < 0)
+            timeout = 0;
+
+        int pr = poll(pfds, (nfds_t)nfds, timeout);
+        if (pr < 0) {
+            if (errno == EINTR)
+                continue;
+            logmsg("poll failed: %s", strerror(errno));
+            break;
+        }
+        if (pr == 0)
+            continue;
+
+        if (pfds[0].revents & POLLIN)
+            accept_clients();
+
+        for (int k = client_start; k < nfds; k++) {
+            client_t *c = &g_clients[pmap[k]];
+            if (c->state == C_FREE || pfds[k].fd != c->fd)
+                continue;
+            short re = pfds[k].revents;
+            if (re & POLLNVAL) {
+                client_close(c, "invalid fd");
+                continue;
+            }
+            if (re & (POLLIN | POLLHUP)) {
+                client_read(c);
+                if (c->state == C_FREE)
+                    continue;
+            }
+            if (re & POLLERR) {
+                client_close(c, "socket error");
+                continue;
+            }
+            if (re & POLLOUT)
+                flush_client(c);
+        }
+    }
+
+    logmsg("shutting down (signal %d)", (int)g_stop);
+    agent_cleanup(a);
+    if (g_listen_fd >= 0)
+        close(g_listen_fd);
+    return 0;
+}
