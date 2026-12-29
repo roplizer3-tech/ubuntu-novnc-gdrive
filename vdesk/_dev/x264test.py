@@ -82,12 +82,15 @@ lib.x264_encoder_close.argtypes = [c.c_void_p]
 
 param = (c.c_uint64 * 512)()
 print("preset rc", lib.x264_param_default_preset(param, b"superfast", b"zerolatency"))
+c.c_int.from_address(c.addressof(param) + 28).value = 1280
+c.c_int.from_address(c.addressof(param) + 32).value = 720
+print("quiet rc", lib.x264_param_parse(param, b"quiet", None))
 keys = [("fps", "30"), ("annexb", "0"), ("repeat-headers", "0"), ("keyint", "60"),
         ("min-keyint", "30"), ("scenecut", "0"), ("bframes", "0"), ("ref", "1"),
         ("threads", "2"), ("sliced-threads", "1"), ("crf", "21.0"),
         ("vbv-maxrate", "4000"), ("vbv-bufsize", "4000"),
         ("colorprim", "bt709"), ("transfer", "bt709"), ("colormatrix", "bt709"),
-        ("log-level", "error"), ("sps-id", "0"), ("force-cfr", "1"), ("crf-max", "30.0")]
+        ("sps-id", "0"), ("force-cfr", "1"), ("crf-max", "30.0")]
 for k, v in keys:
     rc = lib.x264_param_parse(param, k.encode(), v.encode())
     print("param", k, v, "->", rc)
