@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight cookie-session login gate for the KasmVNC desktop.
+"""Lightweight cookie-session login gate for the vdesk web desktop.
 
 Runs on 127.0.0.1:6084 behind Nginx:
   GET  /login    -> dark login page
@@ -46,7 +46,7 @@ _failures: dict[str, list[float]] = {}
 
 def _sanitize_next(value: str | None) -> str:
     if not value:
-        return "/_kasm/"
+        return "/desk/"
     value = value.strip()
     if (
         not value.startswith("/")
@@ -56,7 +56,7 @@ def _sanitize_next(value: str | None) -> str:
         or value.startswith("/login")
         or value.startswith("/logout")
     ):
-        return "/_kasm/"
+        return "/desk/"
     return value[:2048]
 
 
@@ -190,7 +190,7 @@ class AuthHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/login":
             if _valid_token(_cookie_value(self.headers.get("Cookie"))):
-                self._redirect("/_kasm/")
+                self._redirect("/desk/")
                 return
             query = urllib.parse.parse_qs(parsed.query)
             next_url = _sanitize_next(query.get("next", [None])[0])

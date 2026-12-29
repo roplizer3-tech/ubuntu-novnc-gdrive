@@ -1,0 +1,12 @@
+[Unit]
+Description=vdesk In-House Web Desktop Server (Xvfb + XFCE + H.264 agent)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/system-init/scripts/start-vdesk.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

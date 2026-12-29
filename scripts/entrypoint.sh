@@ -71,7 +71,7 @@ echo "[entrypoint] Checking Telegram restore..."
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
-IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v5.0.1-kali')"
+IMAGE_VER="$(cat /system-init/.image_version 2>/dev/null || echo 'v6.0.0-vdesk')"
 PERSIST_VER="$(cat /persist/.image_version 2>/dev/null || echo '')"
 SAME_FS="false"
 if [ "$(stat -c %d /)" = "$(stat -c %d /persist)" ]; then
@@ -118,14 +118,6 @@ if [ "$SAME_FS" = "true" ]; then
     if [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
       echo "[entrypoint] Upgrading /persist/usr to ${IMAGE_VER} (non-destructive)..."
       cp -a --update=none /usr/. /persist/usr/
-      # --update=none keeps existing snapshot files, so a new image's patched
-      # KasmVNC web client bundle would be shadowed by the old snapshot copy.
-      # KasmVNC web assets are small and version-coupled; refresh them whole.
-      if [ -d /usr/share/kasmvnc/www ] && [ -d /persist/usr/share/kasmvnc/www ]; then
-        echo "[entrypoint] Refreshing persisted KasmVNC web client assets..."
-        rm -rf /persist/usr/share/kasmvnc/www
-        cp -a /usr/share/kasmvnc/www /persist/usr/share/kasmvnc/www
-      fi
     fi
     mv /usr /usr.bak
     /persist/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
@@ -160,11 +152,6 @@ else
   elif [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
     echo "[entrypoint] Upgrading /persist/usr to ${IMAGE_VER} (non-destructive)..."
     cp -a --update=none /usr/. /persist/usr/
-    if [ -d /usr/share/kasmvnc/www ] && [ -d /persist/usr/share/kasmvnc/www ]; then
-      echo "[entrypoint] Refreshing persisted KasmVNC web client assets..."
-      rm -rf /persist/usr/share/kasmvnc/www
-      cp -a /usr/share/kasmvnc/www /persist/usr/share/kasmvnc/www
-    fi
     echo "$IMAGE_VER" > /persist/.image_version
   fi
 
@@ -241,11 +228,12 @@ fi
 mkdir -p /etc/nginx/conf.d /etc/port-gateway /var/log/nginx /var/lib/nginx/body /run/systemd-user-pids /var/log/systemd-user /root/.config/systemd/user/default.target.wants
 chown -R www-data:www-data /var/log/nginx /var/lib/nginx
 
-# 5b. Desktop login secrets and KasmVNC backend BasicAuth. Generated after the
-# Telegram restore so stale copies restored from /etc or /run can never
-# override the fresh values. The browser authenticates with VNC_PASSWORD via
-# desktop-auth (cookie session); Nginx injects an internal random BasicAuth
-# header so KasmVNC's own 6+ character BasicAuth prompt is never shown.
+# 5b. Desktop login secrets. Generated after the Telegram restore so stale
+# copies restored from /etc or /run can never override the fresh values. The
+# browser authenticates with VNC_PASSWORD via desktop-auth (signed cookie
+# session); Nginx verifies /desk/ and /desk/ws with auth_request, while the
+# vdesk-agent stays loopback-only on 127.0.0.1:6090. htpasswd is still used
+# by port-gateway for optional per-route BasicAuth.
 /usr/bin/python3 -c '
 import base64, hashlib, sys
 pw = sys.argv[1].encode("utf-8")
@@ -264,14 +252,10 @@ with open("/run/secrets/auth.json", "w", encoding="utf-8") as f:
 '
 chmod 600 /run/secrets/auth.json
 
-rm -f /run/secrets/vncpasswd /run/secrets/kasmpasswd /etc/nginx/conf.d/kasm_auth.inc
-KASM_PASS="$(/usr/bin/python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
-printf '%s\n%s\n' "$KASM_PASS" "$KASM_PASS" | /usr/bin/kasmvncpasswd -u admin -w /run/secrets/kasmpasswd >/dev/null
-chmod 600 /run/secrets/kasmpasswd
-KASM_BASIC="$(printf 'admin:%s' "$KASM_PASS" | base64 -w0)"
-printf 'proxy_set_header Authorization "Basic %s";\n' "$KASM_BASIC" > /etc/nginx/conf.d/kasm_auth.inc
-chmod 600 /etc/nginx/conf.d/kasm_auth.inc
-unset KASM_PASS KASM_BASIC VNC_PASS
+# Drop KasmVNC (pre-v6) backend credentials / nginx include if restored from a
+# snapshot; vdesk needs no extra backend secret.
+rm -f /run/secrets/kasmpasswd /run/secrets/vncpasswd /etc/nginx/conf.d/kasm_auth.inc
+unset VNC_PASS
 
 ln -sfn /system-init/bin/systemctl /usr/bin/systemctl
 ln -sfn /system-init/bin/systemctl3-core.py /system-init/bin/systemctl3.py
@@ -327,8 +311,8 @@ else
 fi
 
 mkdir -p /etc/systemd/system/multi-user.target.wants
-# Repair stale TigerVNC binaries and legacy/conflicting units restored from
-# older snapshots (distro nginx/e2scrub, xvnc/novnc -> kasmvnc/desktop-auth).
+# Repair stale units/files from older snapshots (KasmVNC/TigerVNC/noVNC units,
+# legacy nginx/e2scrub units) and refresh the linker cache for new libraries.
 /system-init/scripts/fix-desktop-runtime.sh
 for unit in /system-init/units/*.service; do
   base="$(basename "$unit")"
@@ -341,14 +325,14 @@ done
 echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
 sleep 1
-/system-init/bin/systemctl start kasmvnc.service desktop-auth.service port-gateway.service gateway-nginx.service tailscale.service telegram-backup.service
+/system-init/bin/systemctl start vdesk.service desktop-auth.service port-gateway.service gateway-nginx.service tailscale.service telegram-backup.service
 
 # Start any additional user-enabled system units
 for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
   case "$unit_name" in
-    cproc-sync.service|kasmvnc.service|desktop-auth.service|port-gateway.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service) continue ;;
+    cproc-sync.service|vdesk.service|desktop-auth.service|port-gateway.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done
@@ -370,7 +354,7 @@ cleanup() {
     kill "$WATCHDOG_PID" 2>/dev/null || true
   fi
   /system-init/scripts/telegram-persist.sh backup || true
-  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service desktop-auth.service kasmvnc.service telegram-backup.service cproc-sync.service || true
+  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service desktop-auth.service vdesk.service telegram-backup.service cproc-sync.service || true
   exit 0
 }
 trap cleanup TERM INT

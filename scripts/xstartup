@@ -26,7 +26,7 @@ fi
 # from the old Openbox/Adwaita set so Kali XFCE's original theme, panel, menu
 # and wallpaper defaults apply. User files in /root are left intact.
 UI_STAMP="/root/.config/.novnc-ui-version"
-UI_VERSION="v5.0.1-kali"
+UI_VERSION="v6.0.0-vdesk"
 if [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$UI_VERSION" ]; then
   rm -rf /root/.config/openbox /root/.config/tint2 /root/.config/pcmanfm \
          /root/.config/libfm /root/.config/rofi /root/.config/lxterminal
@@ -45,7 +45,8 @@ fi
 # Keyboard layout: English (US) + Arabic (Alt+Shift toggle)
 setxkbmap -layout "us,ara" -option "grp:alt_shift_toggle" || true
 
-# Two-way clipboard sync between KasmVNC and X11 selections
+# Two-way clipboard sync between the X11 CLIPBOARD/PRIMARY selections
+# (vdesk clipboard bridge is planned for Phase 2).
 autocutsel -fork || true
 autocutsel -selection PRIMARY -fork || true
 
@@ -56,7 +57,7 @@ xsetroot -solid "#0b0b12" || true
 mkdir -p /root/Desktop /root/Downloads /root/Templates /root/Public \
          /root/Documents /root/Music /root/Pictures /root/Videos 2>/dev/null || true
 
-# Disable X11 blanking/DPMS and the screensaver autostart: remote KasmVNC
+# Disable X11 blanking/DPMS and the screensaver autostart: remote vdesk
 # sessions must never blank or lock the desktop while a client is away.
 xset s off || true
 xset -dpms || true
@@ -94,23 +95,24 @@ exec dbus-launch --exit-with-session bash -c '
   printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true
   export GNOME_KEYRING_CONTROL
 
-  # Keep KasmVNC remote sessions awake (xfce4-screensaver + power manager + X).
+  # Keep vdesk remote sessions awake (xfce4-screensaver + power manager + X).
   xset s off >/dev/null 2>&1 || true
   xset -dpms >/dev/null 2>&1 || true
   xfconf-query -c xfce4-screensaver -p /saver/enabled -n -t bool -s false >/dev/null 2>&1 || true
   xfconf-query -c xfce4-screensaver -p /lock/enabled -n -t bool -s false >/dev/null 2>&1 || true
-  # Software compositing in xfwm4 wastes CPU on a 2-vCPU KasmVNC container.
+  # Software compositing in xfwm4 wastes CPU on a 2-vCPU vdesk container.
   xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false >/dev/null 2>&1 || true
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-enabled -n -t bool -s false >/dev/null 2>&1 || true
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/blank-on-ac -n -t int -s 0 >/dev/null 2>&1 || true
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-off -n -t int -s 0 >/dev/null 2>&1 || true
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-sleep -n -t int -s 0 >/dev/null 2>&1 || true
 
-  # Original Kali XFCE default wallpaper (KasmVNC RandR monitor is VNC-0; also
-  # cover generic monitor0 names for xfdesktop versions that use defaults).
+  # Original Kali XFCE default wallpaper. Xvfb's RandR output is named "screen"
+  # (xfdesktop key "monitorscreen"); also cover VNC-0 (KasmVNC era) and generic
+  # monitor0 names so the Kali cubes wallpaper always applies.
   KALI_WALLPAPER="/usr/share/backgrounds/kali-16x9/default"
   if [ -e "$KALI_WALLPAPER" ]; then
-    for mon in monitorVNC-0 monitor0; do
+    for mon in monitorscreen monitorVNC-0 monitor0; do
       for ws in 0 1 2 3; do
         xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/last-image" -n -t string -s "$KALI_WALLPAPER" >/dev/null 2>&1 || true
         xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true

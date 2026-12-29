@@ -67,19 +67,31 @@ http {
         }
 
         location = / {
-            return 302 /_kasm/;
+            return 302 /desk/;
         }
 
-        location = /_kasm {
-            return 302 /_kasm/;
+        location = /desk {
+            return 302 /desk/;
         }
 
-        # KasmVNC web desktop (HTML, assets, config). KasmVNC uses relative
-        # ./assets/... URLs so it works under this prefix; its WebSocket is /websockify.
-        location /_kasm/ {
+        # vdesk web client (in-house, dependency-free HTML/JS/CSS served from
+        # /system-init/vdesk/web, which always comes fresh from the image).
+        location /desk/ {
             auth_request /_auth;
             error_page 401 = @login_redirect;
-            proxy_pass http://127.0.0.1:6801/;
+            alias /system-init/vdesk/web/;
+            index index.html;
+            add_header Cache-Control "no-cache" always;
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header Referrer-Policy "same-origin" always;
+        }
+
+        # vdesk agent WebSocket (VDS1 protocol: H.264 video, input, cursor).
+        # The agent listens on loopback only; Nginx enforces the cookie login.
+        location = /desk/ws {
+            auth_request /_auth;
+            error_page 401 = @login_redirect;
+            proxy_pass http://127.0.0.1:6090/ws;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header Upgrade $http_upgrade;
@@ -87,27 +99,8 @@ http {
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
-            include /etc/nginx/conf.d/kasm_auth.inc;
             proxy_buffering off;
-            proxy_socket_keepalive on;
-            proxy_read_timeout 86400s;
-            proxy_send_timeout 86400s;
-        }
-
-        # KasmVNC's built-in WebSocket endpoint (proxied to Xkasmvnc on 127.0.0.1:6801).
-        location = /websockify {
-            auth_request /_auth;
-            error_page 401 = @login_redirect;
-            proxy_pass http://127.0.0.1:6801/websockify;
-            proxy_http_version 1.1;
-            proxy_set_header Host $host;
-            proxy_set_header Upgrade $http_upgrade;
-            proxy_set_header Connection $connection_upgrade;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
-            include /etc/nginx/conf.d/kasm_auth.inc;
-            proxy_buffering off;
+            proxy_request_buffering off;
             proxy_socket_keepalive on;
             proxy_read_timeout 86400s;
             proxy_send_timeout 86400s;
@@ -117,13 +110,25 @@ http {
             return 302 /login?next=$request_uri;
         }
 
-        # Legacy noVNC links/bookmarks redirect to the KasmVNC desktop.
+        # Legacy noVNC / KasmVNC links and bookmarks redirect to the vdesk desktop.
         location = /vnc.html {
-            return 302 /_kasm/;
+            return 302 /desk/;
+        }
+
+        location = /_kasm {
+            return 302 /desk/;
+        }
+
+        location ^~ /_kasm/ {
+            return 302 /desk/;
+        }
+
+        location = /websockify {
+            return 302 /desk/;
         }
 
         location ^~ /_novnc/ {
-            return 302 /_kasm/;
+            return 302 /desk/;
         }
 
         location = /_proxy {

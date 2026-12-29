@@ -1,4 +1,4 @@
-name: Build, Test, and Push Ubuntu Cloud Desktop (KasmVNC + Telegram Persistence)
+name: Build, Test, and Push Kali Cloud Desktop (vdesk H.264 + Telegram Persistence)
 
 on:
   push:
@@ -33,8 +33,10 @@ jobs:
           context: .
           load: true
           tags: test-ubuntu-novnc:ci
+          cache-from: type=gha,scope=vdesk-image
+          cache-to: type=gha,mode=max,scope=vdesk-image
 
-      - name: "Run CI Smoke Tests (v5.0.1-kali - latest Kali Rolling + original XFCE + kali-linux-default tools, KasmVNC, multipart Telegram backup, legacy Ubuntu migration)"
+      - name: "Run CI Smoke Tests (v6.0.0-vdesk - latest Kali Rolling + original XFCE + kali-linux-default tools, in-house vdesk H.264 desktop, multipart Telegram backup, legacy Ubuntu migration)"
         run: |
           set -euo pipefail
           mkdir -p /tmp/ci-telegram
@@ -59,8 +61,8 @@ jobs:
               if docker inspect "$c" >/dev/null 2>&1; then
                 echo "=== CONTAINER LOGS ($c) ==="; docker logs "$c" || true
                 echo "=== PS ($c) ==="; docker exec "$c" ps aux || true
-                echo "=== SYSTEMCTL STATUS ($c) ==="; docker exec "$c" systemctl status cproc-sync kasmvnc desktop-auth port-gateway gateway-nginx telegram-backup || true
-                echo "=== KASMVNC LOG ($c) ==="; docker exec "$c" bash -c "tail -80 /var/log/systemd-user/kasmvnc_2eservice.log 2>/dev/null; echo --- .vnc logs ---; tail -n 60 /root/.vnc/*.log 2>/dev/null" || true
+                echo "=== SYSTEMCTL STATUS ($c) ==="; docker exec "$c" systemctl status cproc-sync vdesk desktop-auth port-gateway gateway-nginx telegram-backup || true
+                echo "=== VDESK LOG ($c) ==="; docker exec "$c" bash -c "tail -120 /var/log/systemd-user/vdesk_2eservice.log 2>/dev/null; echo --- nginx-error ---; tail -n 30 /var/log/nginx/error.log 2>/dev/null" || true
                 docker rm -f "$c" || true
               fi
             done
@@ -79,44 +81,44 @@ jobs:
             sleep 1
           done
 
-          echo "Checking KasmVNC redirects, cookie login, assets and WebSocket..."
+          echo "Checking vdesk redirects, cookie login, assets and WebSocket..."
           ROOT_HDR=$(curl -sI http://127.0.0.1:6080/)
           echo "$ROOT_HDR" | grep -qi "^HTTP/.* 302"
-          echo "$ROOT_HDR" | grep -qi "location: /_kasm/"
-          UNAUTH_HDR=$(curl -sI http://127.0.0.1:6080/_kasm/)
+          echo "$ROOT_HDR" | grep -qi "location: /desk/"
+          UNAUTH_HDR=$(curl -sI http://127.0.0.1:6080/desk/)
           echo "$UNAUTH_HDR" | grep -qi "location: /login?next="
           LEGACY_HDR=$(curl -sI http://127.0.0.1:6080/_novnc/v17/vnc.html)
-          echo "$LEGACY_HDR" | grep -qi "location: /_kasm/"
-          LOGIN_HDR=$(curl -s -D - -o /dev/null -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=citestpass&next=/_kasm/" http://127.0.0.1:6080/login)
+          echo "$LEGACY_HDR" | grep -qi "location: /desk/"
+          KASM_LEGACY_HDR=$(curl -sI http://127.0.0.1:6080/_kasm/)
+          echo "$KASM_LEGACY_HDR" | grep -qi "location: /desk/"
+          LOGIN_HDR=$(curl -s -D - -o /dev/null -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=citestpass&next=/desk/" http://127.0.0.1:6080/login)
           echo "$LOGIN_HDR" | grep -qi "^HTTP/.* 302"
-          echo "$LOGIN_HDR" | grep -qi "location: /_kasm/"
+          echo "$LOGIN_HDR" | grep -qi "location: /desk/"
           echo "$LOGIN_HDR" | grep -qi "set-cookie: desktop_session="
-          [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=definitely-wrong&next=/_kasm/" http://127.0.0.1:6080/login)" = "401" ]
+          [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=definitely-wrong&next=/desk/" http://127.0.0.1:6080/login)" = "401" ]
           rm -f /tmp/ci-desktop-cookies
-          curl -sf -c /tmp/ci-desktop-cookies -o /dev/null -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=citestpass&next=/_kasm/" http://127.0.0.1:6080/login
-          KASM_HTML=$(curl -sf -b /tmp/ci-desktop-cookies http://127.0.0.1:6080/_kasm/)
-          echo "$KASM_HTML" | grep -q "KasmVNC"
-          ASSET=$(printf '%s' "$KASM_HTML" | grep -oE '\./assets/[^"]+\.js' | head -1 | sed 's#^\./##')
-          echo "KasmVNC asset: $ASSET"
-          [ -n "$ASSET" ]
-          [ "$(curl -s -b /tmp/ci-desktop-cookies -o /dev/null -w '%{http_code}' "http://127.0.0.1:6080/_kasm/$ASSET")" = "200" ]
+          curl -sf -c /tmp/ci-desktop-cookies -o /dev/null -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "password=citestpass&next=/desk/" http://127.0.0.1:6080/login
+          DESK_HTML=$(curl -sf -b /tmp/ci-desktop-cookies http://127.0.0.1:6080/desk/)
+          echo "$DESK_HTML" | grep -q "vdesk"
+          echo "$DESK_HTML" | grep -q 'src="app.js"'
+          [ "$(curl -s -b /tmp/ci-desktop-cookies -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/desk/app.js)" = "200" ]
+          [ "$(curl -s -b /tmp/ci-desktop-cookies -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/desk/style.css)" = "200" ]
+          curl -sf -b /tmp/ci-desktop-cookies http://127.0.0.1:6080/desk/app.js | grep -q "VideoDecoder"
           COOKIE=$(awk '$6=="desktop_session"{print $6"="$7}' /tmp/ci-desktop-cookies)
           WS_HDR=$(curl -s --max-time 2 -D - -o /dev/null \
             -H "Cookie: $COOKIE" \
             -H "Origin: http://127.0.0.1:6080" \
             -H "Connection: Upgrade" -H "Upgrade: websocket" \
             -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-            -H "Sec-WebSocket-Protocol: binary" \
-            http://127.0.0.1:6080/websockify || true)
+            http://127.0.0.1:6080/desk/ws || true)
           printf '%s\n' "$WS_HDR" | head -1 | tr -d '\r' | grep -q " 101 "
           WS_UNAUTH_HDR=$(curl -s --max-time 2 -D - -o /dev/null \
             -H "Origin: http://127.0.0.1:6080" \
             -H "Connection: Upgrade" -H "Upgrade: websocket" \
             -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-            -H "Sec-WebSocket-Protocol: binary" \
-            http://127.0.0.1:6080/websockify || true)
+            http://127.0.0.1:6080/desk/ws || true)
           printf '%s\n' "$WS_UNAUTH_HDR" | head -1 | tr -d '\r' | grep -qv " 101 "
-          echo "KasmVNC cookie login, assets and WebSocket OK"
+          echo "vdesk cookie login, assets and WebSocket OK"
 
           echo "Checking latest runtimes (Node.js LTS + Kali Python)..."
           docker exec ci-test node --version | grep -q '^v26\.15\.1$'
@@ -152,32 +154,37 @@ jobs:
             test -d /usr/share/kali-menu
             ls /usr/share/backgrounds | grep -qi kali
             backup-status | grep -q "Backups kept"
-            test -x /usr/bin/kasmvncserver
-            test -f /system-init/config/kasmvnc/kasmvnc.yaml
+            test -x /system-init/bin/vdesk-agent
+            test -x /system-init/scripts/start-vdesk.sh
+            test -f /system-init/vdesk/web/index.html
+            test -f /system-init/vdesk/web/app.js
+            test -f /system-init/vdesk/web/style.css
             test -f /system-init/config/auth/login.html
             test -f /system-init/scripts/desktop-probe.py
+            test ! -e /system-init/config/kasmvnc
+            test ! -e /system-init/scripts/start-kasmvnc.sh
             test ! -e /system-init/novnc
-            grep -q "codec: none" /system-init/config/kasmvnc/kasmvnc.yaml
-            grep -q "allow_client_to_override_kasm_server_settings: false" /system-init/config/kasmvnc/kasmvnc.yaml
-            grep -q "forceSetting(\"enable_webp\",!1)" /usr/share/kasmvnc/www/assets/ui-*.js
-            grep -q "forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" /usr/share/kasmvnc/www/assets/ui-*.js
-            [ "$(cat /system-init/.image_version)" = "v5.0.1-kali" ]
+            command -v Xvfb >/dev/null
+            ldd /system-init/bin/vdesk-agent | grep -q "libx264"
+            ldd /system-init/bin/vdesk-agent | grep -q "libXdamage"
+            ldd /system-init/bin/vdesk-agent | grep -q "libXtst"
+            [ "$(cat /system-init/.image_version)" = "v6.0.0-vdesk" ]
           '
 
           echo "Checking simulated systemd suite..."
-          for svc in cproc-sync kasmvnc desktop-auth port-gateway gateway-nginx tailscale telegram-backup; do
+          for svc in cproc-sync vdesk desktop-auth port-gateway gateway-nginx tailscale telegram-backup; do
             status=$(docker exec ci-test systemctl is-active "$svc")
             echo "$svc -> $status"
             [ "$status" = "active" ]
           done
           docker exec ci-test tailscale version >/dev/null
-          docker exec ci-test journalctl -u kasmvnc.service -n 5 >/dev/null
+          docker exec ci-test journalctl -u vdesk.service -n 5 >/dev/null
           docker exec ci-test hostnamectl
           docker exec ci-test timedatectl
           docker exec ci-test sys-status >/dev/null
           SYS_STATUS_OUT=$(docker exec ci-test sys-status)
           echo "$SYS_STATUS_OUT" | grep -q "Telegram Backup"
-          echo "$SYS_STATUS_OUT" | grep -q "v5.0.1-kali"
+          echo "$SYS_STATUS_OUT" | grep -q "v6.0.0-vdesk"
           echo "$SYS_STATUS_OUT" | grep -q "Kali"
           echo "$SYS_STATUS_OUT" | grep -q "Node.js"
           docker exec ci-test python3 -c "import telethon, cryptg"
@@ -187,23 +194,34 @@ jobs:
           fi
           [ "$(docker exec ci-test stat -c %a /run/secrets/telegram.env)" = "600" ]
           [ "$(docker exec ci-test stat -c %a /run/secrets/auth.json)" = "600" ]
-          [ "$(docker exec ci-test stat -c %a /run/secrets/kasmpasswd)" = "600" ]
-          [ "$(docker exec ci-test stat -c %a /etc/nginx/conf.d/kasm_auth.inc)" = "600" ]
+          [ "$(docker exec ci-test stat -c %a /run/gateway/htpasswd)" = "640" ]
+          docker exec ci-test test ! -e /run/secrets/kasmpasswd
+          docker exec ci-test test ! -e /etc/nginx/conf.d/kasm_auth.inc
 
           echo "Checking fast systemctl shim (system scope)..."
-          [ "$(docker exec ci-test systemctl show --property=ActiveState --value kasmvnc.service)" = "active" ]
-          docker exec ci-test systemctl status kasmvnc.service >/dev/null
-          docker exec ci-test systemctl list-units | grep -q "kasmvnc.service"
-          docker exec ci-test systemctl is-enabled kasmvnc.service | grep -q "enabled"
-          docker exec ci-test systemctl cat kasmvnc.service | grep -q "ExecStart="
+          [ "$(docker exec ci-test systemctl show --property=ActiveState --value vdesk.service)" = "active" ]
+          docker exec ci-test systemctl status vdesk.service >/dev/null
+          docker exec ci-test systemctl list-units | grep -q "vdesk.service"
+          docker exec ci-test systemctl is-enabled vdesk.service | grep -q "enabled"
+          docker exec ci-test systemctl cat vdesk.service | grep -q "ExecStart="
           docker exec ci-test systemctl is-system-running | grep -q "running"
           docker exec ci-test systemctl | head -1 >/dev/null 2>&1 || true
 
-          echo "Checking KasmVNC processes, listeners and nginx worker count..."
-          docker exec ci-test pgrep -x Xvnc >/dev/null
-          docker exec ci-test pgrep -f "/usr/bin/kasmvncserver :1" >/dev/null
-          docker exec ci-test ss -ltn | grep -q "127.0.0.1:6801"
+          echo "Checking vdesk processes, listeners, agent health and nginx worker count..."
+          docker exec ci-test pgrep -x Xvfb >/dev/null
+          docker exec ci-test pgrep -x vdesk-agent >/dev/null
+          docker exec ci-test pgrep -f "/system-init/scripts/start-vdesk.sh" >/dev/null
+          docker exec ci-test bash -c '! pgrep -x Xvnc >/dev/null && ! pgrep -f kasmvnc >/dev/null'
+          docker exec ci-test ss -ltn | grep -q "127.0.0.1:6090"
           docker exec ci-test ss -ltn | grep -q "127.0.0.1:6084"
+          docker exec ci-test bash -c 'ss -ltn | grep ":6090 " | grep -vq "127.0.0.1:6090"' && { echo "ERROR: vdesk-agent is not loopback-only"; exit 1; } || true
+          HEALTH=$(docker exec ci-test curl -sf http://127.0.0.1:6090/healthz)
+          echo "vdesk health: $HEALTH"
+          echo "$HEALTH" | grep -q '"ok":true'
+          echo "$HEALTH" | grep -q '"width":1280'
+          echo "$HEALTH" | grep -q '"height":720'
+          echo "$HEALTH" | grep -q '"shm":true'
+          echo "$HEALTH" | grep -q '"damage":true'
           NGINX_PROCS=$(docker exec ci-test pgrep -xc nginx || true)
           echo "nginx processes: $NGINX_PROCS"
           [ "$NGINX_PROCS" -eq 2 ]
@@ -213,45 +231,33 @@ jobs:
           docker exec ci-test test ! -e /var/log/systemd-user/nginx_2eservice.log
           docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service
           docker exec ci-test test ! -e /var/log/systemd-user/e2scrub_5freap_2eservice.log
-          echo "Checking legacy TigerVNC/noVNC units were removed..."
+          echo "Checking legacy TigerVNC/noVNC/KasmVNC units were removed..."
           docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/xvnc.service
           docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/novnc.service
+          docker exec ci-test test ! -e /etc/systemd/system/multi-user.target.wants/kasmvnc.service
+          docker exec ci-test test ! -e /etc/systemd/system/kasmvnc.service
           docker exec ci-test test ! -e /etc/systemd/system/xvnc.service
           docker exec ci-test test ! -e /etc/systemd/system/novnc.service
-          echo "Checking upgrade resilience: stale TigerVNC /usr/bin/Xvnc is repaired..."
+          echo "Checking upgrade resilience: stale KasmVNC snapshot remnants are cleaned..."
           docker exec ci-test bash -c '
             set -e
-            [ "$(readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
-            [ "$(readlink -f /usr/bin/vncpasswd)" = "/usr/bin/kasmvncpasswd" ]
-            mv /usr/bin/Xvnc /tmp/Xvnc.alt
-            printf "#!/bin/sh\nexit 1\n" > /usr/bin/Xvnc
-            chmod +x /usr/bin/Xvnc
+            mkdir -p /etc/systemd/system/multi-user.target.wants
+            printf "[Unit]\nDescription=stale kasmvnc\n" > /etc/systemd/system/kasmvnc.service
+            ln -sfn /etc/systemd/system/kasmvnc.service /etc/systemd/system/multi-user.target.wants/kasmvnc.service
+            ln -sfn /etc/systemd/system/kasmvnc.service /etc/systemd/system/multi-user.target.wants/xvnc.service
+            ln -sfn /etc/systemd/system/kasmvnc.service /etc/systemd/system/multi-user.target.wants/novnc.service
+            echo stale > /run/secrets/kasmpasswd
+            echo stale > /etc/nginx/conf.d/kasm_auth.inc
             /system-init/scripts/fix-desktop-runtime.sh
-            [ "$(readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
-            [ "$(readlink -f /usr/bin/vncpasswd)" = "/usr/bin/kasmvncpasswd" ]
-            rm -f /tmp/Xvnc.alt
-          '
-          echo "Checking upgrade resilience: stale unpatched KasmVNC web bundle is re-patched..."
-          docker exec ci-test bash -c '
-            set -e
-            JS=$(ls /usr/share/kasmvnc/www/assets/ui-*.js | head -n1)
-            cp "$JS" /tmp/ui.patched.js
-            sed -i \
-              -e "s|o.forceSetting(\"enable_webp\",!1)|o.initSetting(\"enable_webp\",!0)|g" \
-              -e "s|o.forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|o.initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|g" \
-              "$JS"
-            grep -q "initSetting(\"enable_webp\",!0)" "$JS"
-            grep -q "initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" "$JS"
-            /system-init/scripts/fix-desktop-runtime.sh
-            grep -q "forceSetting(\"enable_webp\",!1)" "$JS"
-            ! grep -q "initSetting(\"enable_webp\"" "$JS"
-            grep -q "forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" "$JS"
-            ! grep -q "initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" "$JS"
-            cp /tmp/ui.patched.js "$JS"
-            rm -f /tmp/ui.patched.js
+            test ! -e /etc/systemd/system/kasmvnc.service
+            test ! -e /etc/systemd/system/multi-user.target.wants/kasmvnc.service
+            test ! -e /etc/systemd/system/multi-user.target.wants/xvnc.service
+            test ! -e /etc/systemd/system/multi-user.target.wants/novnc.service
+            test ! -e /run/secrets/kasmpasswd
+            test ! -e /etc/nginx/conf.d/kasm_auth.inc
           '
 
-          echo "Checking end-to-end KasmVNC login -> asset -> WebSocket probe..."
+          echo "Checking end-to-end vdesk login -> asset -> WebSocket protocol probe..."
           PROBE_OUT=$(docker exec ci-test /usr/bin/python3 /system-init/scripts/desktop-probe.py \
             --base-url http://127.0.0.1:6080/ \
             --password citestpass --bad-attempts 3)
@@ -260,7 +266,11 @@ jobs:
           echo "$PROBE_OUT" | grep -q '"bad_attempts_rejected": 3'
           echo "$PROBE_OUT" | grep -q '"desktop_http": 200'
           echo "$PROBE_OUT" | grep -q '"ws_upgrade": 101'
+          echo "$PROBE_OUT" | grep -q '"ws_video_keyframe": true'
+          echo "$PROBE_OUT" | grep -q '"ws_pong": true'
           echo "$PROBE_OUT" | grep -q '"unauth_ws_blocked": true'
+          echo "$PROBE_OUT" | grep -q '"cross_origin_ws_blocked": true'
+          echo "$PROBE_OUT" | grep -q '"codec": "avc1.42'
           docker exec ci-test bash -c '
             set -e
             for i in $(seq 1 45); do
@@ -279,19 +289,20 @@ jobs:
             pgrep -f xfsettingsd >/dev/null
             ! pgrep -f "/usr/bin/xfce4-screensaver" >/dev/null
             DISPLAY=:1 xset q | grep -Eq "timeout:[[:space:]]+0"
+            DISPLAY=:1 xrandr --current | grep -q "screen connected 1280x720"
+            DISPLAY=:1 xdpyinfo | grep -q "dimensions:    1280x720 pixels"
             wmpid=$(pgrep -x xfwm4 | head -n1)
             DBUS_ADDR=$(tr "\0" "\n" < /proc/$wmpid/environ | grep "^DBUS_SESSION_BUS_ADDRESS=" | cut -d= -f2-)
             [ -n "$DBUS_ADDR" ]
-            env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitorVNC-0/workspace0/last-image | grep -qi kali
-            env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitorVNC-0/workspace0/image-style | grep -q "^5$"
+            env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitorscreen/workspace0/last-image | grep -qi kali
+            env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitorscreen/workspace0/image-style | grep -q "^5$"
             env DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" xfconf-query -c xfwm4 -p /general/use_compositing | grep -q "false"
-            grep -q "codec: none" /root/.vnc/kasmvnc.yaml
             test ! -e /root/Desktop/files.desktop
             test ! -e /root/Desktop/terminal.desktop
-            DISPLAY=:1 scrot /tmp/ci-kasm.png
-            [ -s /tmp/ci-kasm.png ]
-            rm -f /tmp/ci-kasm.png
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.1-kali" ]
+            DISPLAY=:1 scrot /tmp/ci-vdesk.png
+            [ -s /tmp/ci-vdesk.png ]
+            rm -f /tmp/ci-vdesk.png
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v6.0.0-vdesk" ]
           '
           echo "Kali XFCE desktop rendering verified"
 
@@ -306,7 +317,7 @@ jobs:
             busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixUser s :1.1 | grep -q "\"data\":\[0\]"
             loginctl enable-linger root
             [ "$(systemctl show --property=LoadState --value openclaw-gateway.service)" = "not-found" ]
-            [ "$(systemctl show --property=LoadState --value kasmvnc.service)" = "loaded" ]
+            [ "$(systemctl show --property=LoadState --value vdesk.service)" = "loaded" ]
             systemctl show --property=UnitPath --value | grep -q "/etc/systemd/system"
             [ "$(loginctl show-user root -p Linger --value)" = "yes" ]
             [ "$(loginctl show-user root --property=Linger)" = "Linger=yes" ]
@@ -484,17 +495,12 @@ jobs:
           docker exec ci-test bash -c '
             set -e
             echo "ci_persist_ok" > /root/ci_ok.txt
-            # Simulate a v5.0.0 snapshot before archiving: old per-user UI stamp
-            # and the stock (unpatched) KasmVNC web bundle under persisted /usr.
-            echo "v5.0.0-kali" > /root/.config/.novnc-ui-version
-            echo "v5.0.0-kali" > /run/persist-meta/.image_version
-            JS=$(ls /usr/share/kasmvnc/www/assets/ui-*.js | head -n1)
-            sed -i \
-              -e "s|o.forceSetting(\"enable_webp\",!1)|o.initSetting(\"enable_webp\",!0)|g" \
-              -e "s|o.forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|o.initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|g" \
-              "$JS"
-            ! grep -q "forceSetting(\"enable_webp\",!1)" "$JS"
-            grep -q "initSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" "$JS"
+            # Simulate a v5 snapshot before archiving: old per-user UI stamp and
+            # a stale KasmVNC web bundle under persisted /usr.
+            echo "v5.0.1-kali" > /root/.config/.novnc-ui-version
+            echo "v5.0.1-kali" > /run/persist-meta/.image_version
+            mkdir -p /usr/share/kasmvnc/www/assets
+            echo "stale-kasm-asset" > /usr/share/kasmvnc/www/assets/old.js
             backup-now
           '
           PART_FILES=(/tmp/ci-telegram/ci-test.tar.zst.part*)
@@ -547,41 +553,48 @@ jobs:
           docker exec ci-test-restore bash -c '
             set -e
             for i in $(seq 1 45); do
-              if pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null; then break; fi
+              if pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && pgrep -x vdesk-agent >/dev/null; then break; fi
               sleep 1
             done
+            pgrep -x Xvfb >/dev/null
+            pgrep -x vdesk-agent >/dev/null
             pgrep -x xfwm4 >/dev/null
             pgrep -x xfce4-panel >/dev/null
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.1-kali" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v6.0.0-vdesk" ]
             grep -q "^ID=kali" /etc/os-release
-            test -x /usr/bin/kasmvncserver
+            test -x /system-init/bin/vdesk-agent
+            test -f /system-init/vdesk/web/app.js
+            command -v Xvfb >/dev/null
             command -v nmap >/dev/null
             command -v msfconsole >/dev/null
-            grep -q "forceSetting(\"enable_webp\",!1)" /usr/share/kasmvnc/www/assets/ui-*.js
-            grep -q "forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)" /usr/share/kasmvnc/www/assets/ui-*.js
-            ! grep -q "initSetting(\"enable_webp\"" /usr/share/kasmvnc/www/assets/ui-*.js
-            grep -q "codec: none" /root/.vnc/kasmvnc.yaml
-            grep -q "allow_client_to_override_kasm_server_settings: false" /root/.vnc/kasmvnc.yaml
+            test ! -e /usr/share/kasmvnc/www/assets/old.js
+            test ! -e /etc/systemd/system/kasmvnc.service
+            test ! -e /etc/systemd/system/multi-user.target.wants/kasmvnc.service
+            test ! -e /run/secrets/kasmpasswd
+            test ! -e /etc/nginx/conf.d/kasm_auth.inc
             test ! -e /root/Desktop/files.desktop
+            DISPLAY=:1 xrandr --current | grep -q "screen connected 1280x720"
           '
 
           for d in /root /usr /home /opt /var/lib/apt /var/lib/dpkg /var/lib/tailscale; do
             docker exec ci-test-restore bash -c "[ -d '$d' ] && [ ! -L '$d' ] && [ \"\$(realpath '$d')\" = '$d' ]"
           done
 
-          for svc in cproc-sync kasmvnc desktop-auth port-gateway gateway-nginx tailscale telegram-backup; do
+          for svc in cproc-sync vdesk desktop-auth port-gateway gateway-nginx tailscale telegram-backup; do
             status=$(docker exec ci-test-restore systemctl is-active "$svc")
             echo "restored $svc -> $status"
             [ "$status" = "active" ]
           done
 
-          echo "Checking restored container end-to-end KasmVNC login/WebSocket..."
+          echo "Checking restored container end-to-end vdesk login/WebSocket..."
           RESTORED_PROBE=$(docker exec ci-test-restore /usr/bin/python3 /system-init/scripts/desktop-probe.py \
             --base-url http://127.0.0.1:6080/ \
             --password citestpass --bad-attempts 3)
           echo "$RESTORED_PROBE"
           echo "$RESTORED_PROBE" | grep -q '"ok": true'
           echo "$RESTORED_PROBE" | grep -q '"ws_upgrade": 101'
+          echo "$RESTORED_PROBE" | grep -q '"ws_video_keyframe": true'
+          echo "$RESTORED_PROBE" | grep -q '"codec": "avc1.42'
 
           echo "Checking system accounts and dpkg health after restore..."
           docker exec ci-test-restore bash -c '
@@ -625,28 +638,33 @@ jobs:
           done
           [ "$(docker exec ci-test-legacy cat /root/legacy_ok.txt)" = "legacy_user_ok" ]
           docker exec ci-test-legacy test ! -e /etc/legacy-ubuntu-marker
-          [ "$(docker exec ci-test-legacy readlink -f /usr/bin/Xvnc)" = "/usr/bin/Xkasmvnc" ]
           [ "$(docker exec ci-test-legacy cat /var/lib/tailscale/tailscaled.state)" = "legacy-tailscale-state" ]
           docker exec ci-test-legacy bash -c '
             set -e
             for i in $(seq 1 45); do
-              if pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null; then break; fi
+              if pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && pgrep -x vdesk-agent >/dev/null; then break; fi
               sleep 1
             done
+            pgrep -x Xvfb >/dev/null
+            pgrep -x vdesk-agent >/dev/null
             pgrep -x xfwm4 >/dev/null
             pgrep -x xfce4-panel >/dev/null
-            [ "$(cat /root/.config/.novnc-ui-version)" = "v5.0.1-kali" ]
+            [ "$(cat /root/.config/.novnc-ui-version)" = "v6.0.0-vdesk" ]
             command -v nmap >/dev/null
             command -v msfconsole >/dev/null
+            test ! -e /etc/systemd/system/kasmvnc.service
+            test ! -e /run/secrets/kasmpasswd
+            test ! -e /etc/nginx/conf.d/kasm_auth.inc
           '
           LEGACY_PROBE=$(docker exec ci-test-legacy /usr/bin/python3 /system-init/scripts/desktop-probe.py \
             --base-url http://127.0.0.1:6080/ \
             --password citestpass --bad-attempts 2)
           echo "$LEGACY_PROBE"
           echo "$LEGACY_PROBE" | grep -q '"ok": true'
+          echo "$LEGACY_PROBE" | grep -q '"ws_video_keyframe": true'
           echo "Legacy Ubuntu -> Kali migration OK"
 
-          echo "All v5.0.1-kali CI smoke tests passed!"
+          echo "All v6.0.0-vdesk CI smoke tests passed!"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -661,3 +679,5 @@ jobs:
           context: .
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/ubuntu-novnc-gdrive:latest
+          cache-from: type=gha,scope=vdesk-image
+          cache-to: type=gha,mode=max,scope=vdesk-image

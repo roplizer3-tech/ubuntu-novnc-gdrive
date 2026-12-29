@@ -5,14 +5,27 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     libc6-dev \
+    libx264-dev \
+    libx11-dev \
+    libxext-dev \
+    libxdamage-dev \
+    libxfixes-dev \
+    libxtst-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 COPY isolation/libcgroup_proc.c /build/libcgroup_proc.c
 RUN gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /build/libcgroup_proc.c -ldl
 
+# vdesk-agent: in-house low-latency desktop server (XShm/XDamage capture ->
+# x264 baseline AVCC -> WebSocket, XTest input). No VNC components involved.
+COPY vdesk/src /build/vdesk-src
+RUN gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /build/vdesk-src/vdesk-agent.c \
+      -lx264 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"' \
+    && file /build/vdesk-agent
+
 # Latest Kali Linux Rolling with the official Kali XFCE desktop and
-# kali-linux-default toolset (+ KasmVNC web desktop, Node.js LTS, Tailscale).
+# kali-linux-default toolset (+ in-house vdesk web desktop, Node.js LTS, Tailscale).
 FROM kalilinux/kali-rolling
 
 ARG NODE_VERSION=26.15.1
@@ -96,36 +109,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     kali-wallpapers-2026 \
     xfce4-clipman-plugin \
     xfce4-panel-profiles \
+    xvfb \
+    libx264-dev \
+    libxdamage1 \
+    libxfixes3 \
+    libxtst6 \
+    libxext6 \
+    libx11-6 \
     && sed -i 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/; s/# ar_EG.UTF-8 UTF-8/ar_EG.UTF-8 UTF-8/' /etc/locale.gen \
     && locale-gen \
     && rm -rf /var/lib/apt/lists/*
 
-# KasmVNC v1.5.2 (official Kali Rolling package, pinned + checksum-verified).
-# Modern web desktop server: WebP/JPEG dynamic encoding, video mode, seamless
-# clipboard, built-in WebSocket.
-RUN curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
-      https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_kali_kali-rolling_1.5.2_amd64.deb \
-      -o /tmp/kasmvnc.deb \
-    && echo "f57bba80fe7f0ca95e598c395a6a5292d16e04be1e09949410415492ead62fba  /tmp/kasmvnc.deb" | sha256sum -c - \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/kasmvnc.deb \
-    && rm -f /tmp/kasmvnc.deb \
-    && rm -rf /var/lib/apt/lists/* \
-    && (/usr/bin/kasmvncserver -h >/dev/null 2>&1 || true)
-
-# Force the lightweight image path for CPU-only 2-vCPU containers:
-# - software H.265/HEVC video streaming caused ~4 FPS stutter; pin stream mode
-#   to JPEG/WEBP in the browser bundle as well (server config sets codec: none)
-# - disable client WebP encoding by default/forced so the server uses JPEG
-#   instead of expensive software WebP on every changed rectangle
-RUN UIJS="$(ls /usr/share/kasmvnc/www/assets/ui-*.js | head -n1)" \
-    && sed -i \
-      -e 's|o\.initSetting("enable_webp",!0)|o.forceSetting("enable_webp",!1)|g' \
-      -e 's|o\.initSetting("enable_webp",!1)|o.forceSetting("enable_webp",!1)|g' \
-      -e 's|o\.initSetting(_t\.STREAM_MODE,Ee\.pseudoEncodingStreamingModeJpegWebp)|o.forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)|g' \
-      "$UIJS" \
-    && grep -q 'forceSetting("enable_webp",!1)' "$UIJS" \
-    && grep -q 'forceSetting(_t.STREAM_MODE,Ee.pseudoEncodingStreamingModeJpegWebp)' "$UIJS"
+# vdesk replaces KasmVNC/TigerVNC/noVNC entirely: Xvfb renders the official
+# Kali XFCE session, vdesk-agent (compiled above) streams H.264 to the bundled
+# WebCodecs web client. libx264-dev keeps the runtime libx264 in lockstep with
+# the builder stage.
 
 # Latest Node.js LTS (pinned + checksum-verified)
 RUN set -eux; \
@@ -148,7 +146,7 @@ RUN set -eux; \
     npm --version
 
 RUN mkdir -p /system-init/bin /system-init/lib /system-init/scripts /system-init/units /system-init/gateway \
-    /system-init/config/kasmvnc /system-init/config/auth \
+    /system-init/config/auth \
     && cp /etc/nginx/mime.types /system-init/gateway/mime.types
 
 # Telethon (Telegram MTProto client) + cryptg for the system Python (Kali 3.14)
@@ -181,6 +179,8 @@ RUN DSCT=7dcf94d769a17edb2a5a0e4642e4c4276cb0476a \
     && ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers
 
 COPY --from=builder /build/libcgroup_proc.so /system-init/lib/libcgroup_proc.so
+COPY --from=builder /build/vdesk-agent /system-init/bin/vdesk-agent
+COPY vdesk/web/ /system-init/vdesk/web/
 COPY systemd/systemd_shim.py /system-init/lib/systemd_shim.py
 COPY scripts/systemctl-wrapper /system-init/bin/systemctl
 COPY scripts/busctl /system-init/bin/busctl
@@ -193,7 +193,7 @@ COPY scripts/telegram_persist.py /system-init/scripts/telegram_persist.py
 COPY tools/telegram-login.py /system-init/scripts/telegram-login.py
 COPY tools/desktop_probe.py /system-init/scripts/desktop-probe.py
 COPY scripts/xstartup /system-init/scripts/xstartup
-COPY scripts/start-kasmvnc.sh /system-init/scripts/start-kasmvnc.sh
+COPY scripts/start-vdesk.sh /system-init/scripts/start-vdesk.sh
 COPY scripts/fix-desktop-runtime.sh /system-init/scripts/fix-desktop-runtime.sh
 COPY scripts/desktop_auth.py /system-init/scripts/desktop_auth.py
 COPY scripts/start-desktop-auth.sh /system-init/scripts/start-desktop-auth.sh
@@ -206,7 +206,6 @@ COPY scripts/sys-status /system-init/bin/sys-status
 COPY gateway/nginx.conf.template /system-init/gateway/nginx.conf.template
 COPY gateway/port_gateway.py /system-init/gateway/port_gateway.py
 COPY gateway/route /system-init/bin/route
-COPY config/kasmvnc/kasmvnc.yaml /system-init/config/kasmvnc/kasmvnc.yaml
 COPY config/auth/login.html /system-init/config/auth/login.html
 COPY systemd/units/*.service /system-init/units/
 
@@ -215,7 +214,7 @@ RUN rm -f /etc/xdg/autostart/xfce4-screensaver.desktop \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service \
-    && echo "v5.0.1-kali" > /system-init/.image_version \
+    && echo "v6.0.0-vdesk" > /system-init/.image_version \
     && chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py \
     && ln -sfn /system-init/bin/systemctl /usr/bin/systemctl \
     && ln -sfn /system-init/bin/busctl /usr/bin/busctl \

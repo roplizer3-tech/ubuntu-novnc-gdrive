@@ -105,7 +105,7 @@ done
 
 # Wait for local Nginx before configuring Funnel
 for _ in $(seq 1 40); do
-  if curl -s -o /dev/null "http://127.0.0.1:${PORT}/_kasm/"; then
+  if curl -s -o /dev/null "http://127.0.0.1:${PORT}/login"; then
     break
   fi
   sleep 0.5
@@ -129,11 +129,11 @@ TS_FUNNEL_URL=""
 TS_PROXY_URL=""
 
 if [ -n "$TS_IP" ]; then
-  TS_DIRECT_URL="http://${TS_IP}:${PORT}/_kasm/"
+  TS_DIRECT_URL="http://${TS_IP}:${PORT}/desk/"
 fi
 
 if [ -n "$TS_DNS" ] && [ "$FUNNEL_ON" = "true" ]; then
-  TS_FUNNEL_URL="https://${TS_DNS}/_kasm/"
+  TS_FUNNEL_URL="https://${TS_DNS}/desk/"
   TS_PROXY_URL="https://${TS_DNS}/_proxy/"
 fi
 

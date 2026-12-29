@@ -19,6 +19,19 @@ jobs:
             gcc libc6-dev libx264-dev libx11-dev libxext-dev libxdamage-dev \
             libxfixes-dev libxtst-dev xvfb x11-utils x11-xserver-utils xterm python3
 
+      - name: Static checks (bash -n, py_compile, node --check)
+        run: |
+          set -e
+          for f in scripts/start-vdesk.sh scripts/entrypoint.sh scripts/fix-desktop-runtime.sh scripts/xstartup \
+                   scripts/start-desktop-auth.sh scripts/start-tailscale.sh scripts/start-gateway-nginx.sh scripts/sys-status; do
+            bash -n "$f"
+            echo "bash ok: $f"
+          done
+          python3 -m py_compile tools/desktop_probe.py scripts/desktop_auth.py gateway/port_gateway.py vdesk/tools/ws_smoke.py
+          echo "python ok"
+          node --check vdesk/web/app.js
+          echo "js ok"
+
       - name: Compile vdesk-agent (warnings visible)
         run: |
           gcc --version | head -1

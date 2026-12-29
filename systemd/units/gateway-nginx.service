@@ -1,6 +1,6 @@
 [Unit]
 Description=Nginx Reverse Proxy Gateway
-After=kasmvnc.service desktop-auth.service port-gateway.service
+After=vdesk.service desktop-auth.service port-gateway.service
 
 [Service]
 Type=simple

@@ -1,0 +1,1010 @@
+/*
+ * vdesk web client — VDS1 protocol over WebSocket + WebCodecs H.264 decoder.
+ * No third-party libraries. Input via XTest on the agent side.
+ */
+(() => {
+  'use strict';
+
+  /* ---------------- protocol constants ---------------- */
+
+  const VDS = {
+    WELCOME: 0x01,
+    CONFIG: 0x02,
+    VIDEO: 0x03,
+    PONG: 0x04,
+    ERROR: 0x05,
+    CURSOR: 0x06,
+    HELLO: 0x10,
+    INPUT: 0x11,
+    KEYFRAME_REQ: 0x12,
+    SET_QUALITY: 0x13,
+    PING: 0x14,
+  };
+  const FLAG_KEY = 0x01;
+  const FLAG_CLEANUP = 0x02;
+  const CURSOR_HAS_IMAGE = 0x01;
+  const INPUT_MOVE = 1;
+  const INPUT_BUTTON = 2;
+  const INPUT_KEY = 3;
+  const DESKTOP_URL = '/desk/';
+
+  /* ---------------- DOM ---------------- */
+
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    stage: $('stage'),
+    viewport: $('viewport'),
+    screen: $('screen'),
+    cursor: $('cursor'),
+    statusDot: $('statusDot'),
+    statusText: $('statusText'),
+    stats: $('stats'),
+    statFps: $('statFps'),
+    statKbps: $('statKbps'),
+    statRtt: $('statRtt'),
+    statRes: $('statRes'),
+    btnStats: $('btnStats'),
+    btnFull: $('btnFull'),
+    btnLogout: $('btnLogout'),
+    veil: $('veil'),
+    veilSpinner: $('veilSpinner'),
+    veilTitle: $('veilTitle'),
+    veilText: $('veilText'),
+    veilBtn: $('veilBtn'),
+  };
+
+  /* ---------------- state ---------------- */
+
+  const state = {
+    ws: null,
+    wsOpen: false,
+    ready: false,
+    manualClose: false,
+    fatal: false,
+    everConnected: false,
+    backoff: 400,
+    reconnectTimer: 0,
+    pingTimer: 0,
+    lastAuthCheck: 0,
+
+    width: 0,
+    height: 0,
+    fps: 30,
+    frameUs: 33333,
+    codec: '',
+    desc: null,
+    session: '',
+    agentVersion: '',
+
+    decoder: null,
+    awaitingKey: true,
+    decodeTs: 0,
+    lastRecoverAt: 0,
+    lastKeyframeReqAt: 0,
+
+    screenCtx: null,
+    cursorCtx: null,
+    cursorImg: null,
+    cursor: { x: 640, y: 360, hx: 0, hy: 0, w: 0, h: 0, visible: false, hasImage: false },
+    scale: 1,
+    dpr: 1,
+    cursorRaf: 0,
+
+    pressedKeys: new Map(),
+    buttons: new Map(),
+    pendingMove: null,
+    moveRaf: 0,
+    wheelAccum: 0,
+
+    rtt: 0,
+    frameCount: 0,
+    byteCount: 0,
+    framesTotal: 0,
+    statT0: performance.now(),
+    firstFrame: false,
+  };
+
+  /* ---------------- logging ---------------- */
+
+  function logWarn(...args) {
+    // Keep console quiet in production but useful for debugging.
+    if (window.localStorage && localStorage.getItem('vdesk.debug') === '1') console.warn('[vdesk]', ...args);
+  }
+
+  /* ---------------- status / veil ---------------- */
+
+  function setStatus(kind, text) {
+    const k = kind || (state.wsOpen && state.ready ? 'ok' : state.wsOpen ? 'wait' : 'warn');
+    els.statusDot.className = 'dot ' + k;
+    els.statusText.textContent =
+      text || (state.wsOpen && state.ready ? 'Connected' : state.wsOpen ? 'Negotiating…' : 'Connecting…');
+  }
+
+  function showVeil(title, text, withButton, buttonLabel) {
+    els.veil.classList.remove('hidden');
+    els.veilTitle.textContent = title || '';
+    els.veilText.textContent = text || '';
+    els.veilSpinner.style.display = withButton ? 'none' : '';
+    els.veilBtn.classList.toggle('hidden', !withButton);
+    if (withButton) els.veilBtn.textContent = buttonLabel || 'Reload';
+  }
+
+  function hideVeil() {
+    els.veil.classList.add('hidden');
+  }
+
+  function fatal(title, text) {
+    if (state.fatal) return;
+    state.fatal = true;
+    state.manualClose = true;
+    teardownDecoder();
+    stopPing();
+    try {
+      if (state.ws) state.ws.close();
+    } catch (e) { /* ignore */ }
+    setStatus('err', 'Unavailable');
+    showVeil(title || 'Desktop unavailable', text || '', true, 'Reload');
+  }
+
+  /* ---------------- video canvas + cursor overlay ---------------- */
+
+  function fit() {
+    const availW = Math.max(1, els.stage.clientWidth);
+    const availH = Math.max(1, els.stage.clientHeight);
+    const vw = state.width || 1280;
+    const vh = state.height || 720;
+    const scale = Math.min(availW / vw, availH / vh);
+    const cssW = Math.max(1, Math.floor(vw * scale));
+    const cssH = Math.max(1, Math.floor(vh * scale));
+    state.scale = cssW / vw;
+    state.dpr = Math.min(window.devicePixelRatio || 1, 3);
+    els.viewport.style.width = cssW + 'px';
+    els.viewport.style.height = cssH + 'px';
+    els.cursor.width = Math.max(1, Math.round(cssW * state.dpr));
+    els.cursor.height = Math.max(1, Math.round(cssH * state.dpr));
+    drawCursor();
+  }
+
+  function scheduleCursorDraw() {
+    if (state.cursorRaf) return;
+    state.cursorRaf = requestAnimationFrame(() => {
+      state.cursorRaf = 0;
+      drawCursor();
+    });
+  }
+
+  function drawCursor() {
+    const canvas = els.cursor;
+    const ctx = state.cursorCtx;
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const cur = state.cursor;
+    const img = state.cursorImg;
+    if (!cur.visible || !cur.hasImage || !img) return;
+    const s = cur.w > 0 ? (canvas.width / (state.width || 1280)) : 0;
+    if (!(s > 0)) return;
+    ctx.setTransform(s, 0, 0, s, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(img, cur.x - cur.hx, cur.y - cur.hy, cur.w, cur.h);
+  }
+
+  function toVideo(clientX, clientY) {
+    const r = els.screen.getBoundingClientRect();
+    const vw = state.width || 1280;
+    const vh = state.height || 720;
+    const x = Math.round(((clientX - r.left) * vw) / Math.max(1, r.width));
+    const y = Math.round(((clientY - r.top) * vh) / Math.max(1, r.height));
+    return [
+      Math.min(vw - 1, Math.max(0, x)),
+      Math.min(vh - 1, Math.max(0, y)),
+    ];
+  }
+
+  function updateLocalCursor(x, y) {
+    state.cursor.x = x;
+    state.cursor.y = y;
+    scheduleCursorDraw();
+  }
+
+  /* ---------------- WebSocket transport ---------------- */
+
+  const textEncoder = new TextEncoder();
+  const textDecoder = new TextDecoder();
+
+  function sendVds(type, flags, seq, payload) {
+    const ws = state.ws;
+    if (!ws || ws.readyState !== 1) return false;
+    const plen = payload ? payload.byteLength : 0;
+    const buf = new ArrayBuffer(12 + plen);
+    const dv = new DataView(buf);
+    dv.setUint8(0, type);
+    dv.setUint8(1, flags || 0);
+    dv.setUint16(2, 0);
+    dv.setUint32(4, plen);
+    dv.setUint32(8, seq || 0);
+    if (plen) new Uint8Array(buf, 12).set(payload);
+    try {
+      ws.send(buf);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function sendHello() {
+    const json = JSON.stringify({
+      proto: 1,
+      name: 'vdesk-web',
+      w: window.innerWidth,
+      h: window.innerHeight,
+      dpr: window.devicePixelRatio || 1,
+      caps: ['avc1'],
+    });
+    sendVds(VDS.HELLO, 0, 0, textEncoder.encode(json));
+  }
+
+  function sendKeyframeReq() {
+    sendVds(VDS.KEYFRAME_REQ, 0, 0, null);
+  }
+
+  function maybeRequestKeyframe() {
+    const now = performance.now();
+    if (now - state.lastKeyframeReqAt < 200) return;
+    state.lastKeyframeReqAt = now;
+    sendKeyframeReq();
+  }
+
+  function startPing() {
+    stopPing();
+    pingOnce();
+    state.pingTimer = window.setInterval(pingOnce, 5000);
+  }
+
+  function stopPing() {
+    if (state.pingTimer) {
+      clearInterval(state.pingTimer);
+      state.pingTimer = 0;
+    }
+  }
+
+  function pingOnce() {
+    if (!state.wsOpen) return;
+    const f = new Float64Array(1);
+    f[0] = performance.now();
+    sendVds(VDS.PING, 0, 0, new Uint8Array(f.buffer));
+  }
+
+  function connect() {
+    if (state.manualClose || state.fatal) return;
+    if (state.ws && (state.ws.readyState === 0 || state.ws.readyState === 1)) return;
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = 0;
+    setStatus('wait', state.everConnected ? 'Reconnecting…' : 'Connecting…');
+    const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/desk/ws';
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      scheduleReconnect();
+      return;
+    }
+    ws.binaryType = 'arraybuffer';
+    state.ws = ws;
+    ws.onopen = () => {
+      if (state.ws !== ws) return;
+      state.wsOpen = true;
+      state.backoff = 400;
+      state.everConnected = true;
+      sendHello();
+      startPing();
+      setStatus('wait', 'Negotiating…');
+    };
+    ws.onmessage = (ev) => {
+      if (state.ws !== ws) return;
+      if (ev.data instanceof ArrayBuffer) handleMessage(ev.data);
+    };
+    ws.onclose = () => {
+      if (state.ws !== ws) return;
+      onWsClosed();
+    };
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch (e) { /* ignore */ }
+    };
+  }
+
+  function scheduleReconnect() {
+    if (state.manualClose || state.fatal) return;
+    clearTimeout(state.reconnectTimer);
+    const delay = state.backoff;
+    state.backoff = Math.min(5000, Math.round(state.backoff * 1.7));
+    state.reconnectTimer = window.setTimeout(() => {
+      state.reconnectTimer = 0;
+      connect();
+    }, delay);
+  }
+
+  function onWsClosed() {
+    state.ws = null;
+    state.wsOpen = false;
+    state.ready = false;
+    stopPing();
+    teardownDecoder();
+    releaseAllInput(true);
+    setStatus('warn', 'Disconnected');
+    if (state.manualClose || state.fatal) return;
+    showVeil('Reconnecting…', 'Connection lost — retrying automatically', false);
+    checkAuth();
+    scheduleReconnect();
+  }
+
+  async function checkAuth() {
+    const now = performance.now();
+    if (now - state.lastAuthCheck < 1500) return;
+    state.lastAuthCheck = now;
+    try {
+      const res = await fetch('index.html?auth=' + Date.now(), {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        redirect: 'follow',
+      });
+      if (res.url && new URL(res.url).pathname.indexOf('/login') === 0) {
+        state.manualClose = true;
+        location.replace('/login?next=' + encodeURIComponent(DESKTOP_URL));
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  /* ---------------- decoder ---------------- */
+
+  function teardownDecoder() {
+    const dec = state.decoder;
+    state.decoder = null;
+    if (dec) {
+      try {
+        dec.close();
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  function configureDecoder() {
+    teardownDecoder();
+    if (typeof VideoDecoder === 'undefined') {
+      fatal('WebCodecs is not available', 'Use a recent Chrome, Edge, Firefox or Safari with H.264 WebCodecs support.');
+      return;
+    }
+    try {
+      const dec = new VideoDecoder({
+        output: onVideoFrame,
+        error: (err) => {
+          if (state.decoder !== dec) return;
+          logWarn('decoder error', err && err.message ? err.message : err);
+          state.decoder = null;
+          try {
+            dec.close();
+          } catch (e) { /* ignore */ }
+          if (state.ready && !state.fatal) {
+            setTimeout(() => {
+              if (state.ready && !state.decoder && !state.fatal) recoverDecoder('decoder error');
+            }, 20);
+          }
+        },
+      });
+      dec.configure({
+        codec: state.codec,
+        description: state.desc,
+        optimizeForLatency: true,
+        hardwareAcceleration: 'no-preference',
+      });
+      state.decoder = dec;
+      state.awaitingKey = true;
+      state.decodeTs = 0;
+    } catch (err) {
+      logWarn('decoder configure failed', err);
+      state.decoder = null;
+      fatal('Cannot start H.264 decoder (' + state.codec + ')', err && err.message ? err.message : String(err));
+    }
+  }
+
+  function recoverDecoder(reason) {
+    if (!state.ready || !state.desc || state.fatal) return;
+    const now = performance.now();
+    if (now - state.lastRecoverAt < 150) {
+      maybeRequestKeyframe();
+      return;
+    }
+    state.lastRecoverAt = now;
+    if (reason) logWarn('resetting decoder:', reason);
+    configureDecoder();
+    if (state.fatal) return;
+    state.awaitingKey = true;
+    maybeRequestKeyframe();
+  }
+
+  function onVideoFrame(frame) {
+    const ctx = state.screenCtx;
+    if (ctx) {
+      try {
+        ctx.drawImage(frame, 0, 0, els.screen.width, els.screen.height);
+      } catch (e) { /* ignore */ }
+    }
+    frame.close();
+    state.frameCount++;
+    state.framesTotal++;
+    if (!state.firstFrame) {
+      state.firstFrame = true;
+      hideVeil();
+    }
+  }
+
+  function decodeVideo(flags, seq, payload) {
+    const dec = state.decoder;
+    if (!dec || dec.state !== 'configured') return;
+    const isKey = (flags & FLAG_KEY) !== 0;
+    if (state.awaitingKey) {
+      if (!isKey) return;
+      state.awaitingKey = false;
+    }
+    if (dec.decodeQueueSize > 20) {
+      recoverDecoder('decode queue');
+      return;
+    }
+    state.decodeTs += state.frameUs;
+    try {
+      dec.decode(
+        new EncodedVideoChunk({
+          type: isKey ? 'key' : 'delta',
+          timestamp: Math.round(state.decodeTs),
+          data: payload,
+        })
+      );
+    } catch (err) {
+      logWarn('decode enqueue failed', err);
+      recoverDecoder('decode enqueue');
+    }
+  }
+
+  /* ---------------- VDS message handling ---------------- */
+
+  function handleMessage(buf) {
+    if (buf.byteLength < 12) return;
+    const dv = new DataView(buf);
+    const type = dv.getUint8(0);
+    const flags = dv.getUint8(1);
+    const len = dv.getUint32(4);
+    const seq = dv.getUint32(8);
+    if (12 + len > buf.byteLength) return;
+    const body = new Uint8Array(buf, 12, len);
+
+    switch (type) {
+      case VDS.WELCOME:
+        try {
+          const w = JSON.parse(textDecoder.decode(body));
+          state.session = w.session || '';
+          state.agentVersion = w.version || '';
+        } catch (e) { /* ignore */ }
+        break;
+      case VDS.CONFIG:
+        handleConfig(body);
+        break;
+      case VDS.VIDEO:
+        if (state.ready) {
+          state.byteCount += len;
+          decodeVideo(flags, seq, body);
+        }
+        break;
+      case VDS.PONG:
+        handlePong(body);
+        break;
+      case VDS.ERROR:
+        handleServerError(body);
+        break;
+      case VDS.CURSOR:
+        handleCursor(flags, body);
+        break;
+      default:
+        break;
+    }
+  }
+
+  function handleConfig(body) {
+    if (body.byteLength < 8) return;
+    const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const w = dv.getUint16(0);
+    const h = dv.getUint16(2);
+    const fps = dv.getUint8(4);
+    const codec = dv.getUint8(5);
+    const dlen = dv.getUint16(6);
+    if (codec !== 1 || body.byteLength < 8 + dlen || dlen < 4) {
+      fatal('Unsupported stream configuration', 'Unexpected CONFIG frame from server.');
+      return;
+    }
+    const desc = body.slice(8, 8 + dlen);
+    const hex = (b) => b.toString(16).padStart(2, '0');
+    state.width = w;
+    state.height = h;
+    state.fps = fps || 30;
+    state.frameUs = 1e6 / state.fps;
+    state.codec = 'avc1.' + hex(desc[1]) + hex(desc[2]) + hex(desc[3]);
+    state.desc = desc;
+    els.screen.width = w;
+    els.screen.height = h;
+    state.ready = true;
+    state.firstFrame = false;
+    configureDecoder();
+    if (state.fatal) return;
+    fit();
+    sendKeyframeReq();
+    els.statRes.textContent = w + '×' + h;
+    setStatus('ok', 'Connected');
+  }
+
+  function handlePong(body) {
+    if (body.byteLength !== 8) return;
+    const f = new Float64Array(body.slice().buffer);
+    const rtt = performance.now() - f[0];
+    if (rtt >= 0 && rtt < 60000) {
+      state.rtt = rtt;
+      els.statRtt.textContent = String(Math.round(rtt));
+    }
+  }
+
+  function handleServerError(body) {
+    let msg = 'Unknown server error';
+    try {
+      const o = JSON.parse(textDecoder.decode(body));
+      msg = (o.code ? o.code + ': ' : '') + (o.message || msg);
+    } catch (e) {
+      msg = textDecoder.decode(body) || msg;
+    }
+    fatal('Desktop unavailable', msg);
+  }
+
+  function handleCursor(flags, body) {
+    if (body.byteLength < 12) return;
+    const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    state.cursor.x = dv.getUint16(0);
+    state.cursor.y = dv.getUint16(2);
+    const hx = dv.getUint16(4);
+    const hy = dv.getUint16(6);
+    const w = dv.getUint16(8);
+    const h = dv.getUint16(10);
+    if (flags & CURSOR_HAS_IMAGE) {
+      if (w > 0 && h > 0 && body.byteLength >= 12 + w * h * 4) {
+        const pxBytes = body.slice(12, 12 + w * h * 4);
+        const px = new Uint32Array(pxBytes.buffer);
+        const img = new ImageData(w, h);
+        const out = img.data;
+        for (let i = 0; i < px.length; i++) {
+          const p = px[i];
+          const a = p >>> 24;
+          const o = i * 4;
+          if (a === 0) continue;
+          const r = (p >>> 16) & 255;
+          const g = (p >>> 8) & 255;
+          const b = p & 255;
+          if (a === 255) {
+            out[o] = r;
+            out[o + 1] = g;
+            out[o + 2] = b;
+            out[o + 3] = 255;
+          } else {
+            const k = 255 / a;
+            out[o] = Math.min(255, Math.round(r * k));
+            out[o + 1] = Math.min(255, Math.round(g * k));
+            out[o + 2] = Math.min(255, Math.round(b * k));
+            out[o + 3] = a;
+          }
+        }
+        if (!state.cursorImg) state.cursorImg = document.createElement('canvas');
+        state.cursorImg.width = w;
+        state.cursorImg.height = h;
+        const cctx = state.cursorImg.getContext('2d');
+        cctx.clearRect(0, 0, w, h);
+        cctx.putImageData(img, 0, 0);
+        state.cursor.w = w;
+        state.cursor.h = h;
+        state.cursor.hx = hx;
+        state.cursor.hy = hy;
+        state.cursor.hasImage = true;
+        state.cursor.visible = true;
+        els.viewport.classList.add('custom-cursor');
+      } else if (w === 0 || h === 0) {
+        state.cursor.hasImage = false;
+        state.cursor.visible = false;
+      }
+    }
+    scheduleCursorDraw();
+  }
+
+  /* ---------------- input: mouse / wheel / keyboard ---------------- */
+
+  function sendMouseMove(x, y) {
+    const b = new Uint8Array(5);
+    b[0] = INPUT_MOVE;
+    b[1] = (x >> 8) & 255;
+    b[2] = x & 255;
+    b[3] = (y >> 8) & 255;
+    b[4] = y & 255;
+    return sendVds(VDS.INPUT, 0, 0, b);
+  }
+
+  function sendButton(button, down, x, y) {
+    const b = new Uint8Array(7);
+    b[0] = INPUT_BUTTON;
+    b[1] = button;
+    b[2] = down ? 1 : 0;
+    b[3] = (x >> 8) & 255;
+    b[4] = x & 255;
+    b[5] = (y >> 8) & 255;
+    b[6] = y & 255;
+    return sendVds(VDS.INPUT, 0, 0, b);
+  }
+
+  function sendKey(keysym, down) {
+    const b = new Uint8Array(8);
+    b[0] = INPUT_KEY;
+    b[1] = down ? 1 : 0;
+    b[4] = (keysym >>> 24) & 255;
+    b[5] = (keysym >>> 16) & 255;
+    b[6] = (keysym >>> 8) & 255;
+    b[7] = keysym & 255;
+    return sendVds(VDS.INPUT, 0, 0, b);
+  }
+
+  function queueMove(x, y) {
+    state.pendingMove = [x, y];
+    if (state.moveRaf) return;
+    state.moveRaf = requestAnimationFrame(() => {
+      state.moveRaf = 0;
+      const m = state.pendingMove;
+      state.pendingMove = null;
+      if (m) sendMouseMove(m[0], m[1]);
+    });
+  }
+
+  function releaseAllInput(skipSend) {
+    if (!skipSend && state.ready) {
+      for (const ks of state.pressedKeys.values()) sendKey(ks, 0);
+      for (const b of state.buttons.values()) sendButton(b.button, 0, b.x, b.y);
+    }
+    state.pressedKeys.clear();
+    state.buttons.clear();
+    state.wheelAccum = 0;
+    state.pendingMove = null;
+  }
+
+  function bindMouse() {
+    const vp = els.viewport;
+
+    vp.addEventListener('pointermove', (e) => {
+      if (!state.ready) return;
+      const [x, y] = toVideo(e.clientX, e.clientY);
+      updateLocalCursor(x, y);
+      queueMove(x, y);
+    });
+
+    vp.addEventListener('pointerdown', (e) => {
+      if (!state.ready) return;
+      e.preventDefault();
+      try {
+        vp.focus({ preventScroll: true });
+      } catch (err) { /* ignore */ }
+      const btn = e.button === 0 ? 1 : e.button === 1 ? 2 : e.button === 2 ? 3 : 0;
+      if (!btn) return;
+      const [x, y] = toVideo(e.clientX, e.clientY);
+      updateLocalCursor(x, y);
+      state.pendingMove = null;
+      try {
+        vp.setPointerCapture(e.pointerId);
+      } catch (err) { /* ignore */ }
+      state.buttons.set(e.pointerId, { button: btn, x, y });
+      sendButton(btn, 1, x, y);
+    });
+
+    const endPointer = (e) => {
+      const b = state.buttons.get(e.pointerId);
+      if (!b) return;
+      state.buttons.delete(e.pointerId);
+      const [x, y] = toVideo(e.clientX, e.clientY);
+      updateLocalCursor(x, y);
+      sendButton(b.button, 0, x, y);
+      try {
+        vp.releasePointerCapture(e.pointerId);
+      } catch (err) { /* ignore */ }
+    };
+    vp.addEventListener('pointerup', endPointer);
+    vp.addEventListener('pointercancel', endPointer);
+    vp.addEventListener('lostpointercapture', (e) => {
+      const b = state.buttons.get(e.pointerId);
+      if (!b) return;
+      state.buttons.delete(e.pointerId);
+      sendButton(b.button, 0, b.x, b.y);
+    });
+
+    vp.addEventListener('contextmenu', (e) => e.preventDefault());
+    vp.addEventListener('dragstart', (e) => e.preventDefault());
+
+    vp.addEventListener(
+      'wheel',
+      (e) => {
+        if (!state.ready) return;
+        e.preventDefault();
+        const [x, y] = toVideo(e.clientX, e.clientY);
+        updateLocalCursor(x, y);
+        let dy = e.deltaY || 0;
+        let dx = e.deltaX || 0;
+        if (e.deltaMode === 1) {
+          dy *= 40;
+          dx *= 40;
+        } else if (e.deltaMode === 2) {
+          dy *= 400;
+          dx *= 400;
+        }
+        if (dy !== 0 && state.wheelAccum !== 0 && Math.sign(dy) !== Math.sign(state.wheelAccum)) state.wheelAccum = 0;
+        state.wheelAccum += dy;
+        while (state.wheelAccum >= 80) {
+          state.wheelAccum -= 80;
+          sendButton(5, 1, x, y);
+          sendButton(5, 0, x, y);
+        }
+        while (state.wheelAccum <= -80) {
+          state.wheelAccum += 80;
+          sendButton(4, 1, x, y);
+          sendButton(4, 0, x, y);
+        }
+        while (dx >= 80) {
+          dx -= 80;
+          sendButton(7, 1, x, y);
+          sendButton(7, 0, x, y);
+        }
+        while (dx <= -80) {
+          dx += 80;
+          sendButton(6, 1, x, y);
+          sendButton(6, 0, x, y);
+        }
+      },
+      { passive: false }
+    );
+  }
+
+  const XK = {
+    ShiftL: 0xffe1, ShiftR: 0xffe2,
+    ControlL: 0xffe3, ControlR: 0xffe4,
+    AltL: 0xffe9, AltR: 0xffea,
+    SuperL: 0xffeb, SuperR: 0xffec,
+    CapsLock: 0xffe5, NumLock: 0xff7f, ScrollLock: 0xff14,
+    Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
+    Insert: 0xff63, Delete: 0xffff, Home: 0xff50, End: 0xff57,
+    PageUp: 0xff55, PageDown: 0xff56,
+    Left: 0xff51, Up: 0xff52, Right: 0xff53, Down: 0xff54,
+    Pause: 0xff13, Print: 0xff61, Menu: 0xff67,
+    F1: 0xffbe,
+  };
+
+  function keysymFor(e) {
+    switch (e.code) {
+      case 'ShiftLeft': return XK.ShiftL;
+      case 'ShiftRight': return XK.ShiftR;
+      case 'ControlLeft': return XK.ControlL;
+      case 'ControlRight': return XK.ControlR;
+      case 'AltLeft': return XK.AltL;
+      case 'AltRight': return XK.AltR;
+      case 'MetaLeft': case 'OSLeft': case 'SuperLeft': return XK.SuperL;
+      case 'MetaRight': case 'OSRight': case 'SuperRight': return XK.SuperR;
+      case 'CapsLock': return XK.CapsLock;
+      case 'NumLock': return XK.NumLock;
+      case 'ScrollLock': return XK.ScrollLock;
+      case 'Backspace': return XK.Backspace;
+      case 'Tab': return XK.Tab;
+      case 'Enter': case 'NumpadEnter': return XK.Enter;
+      case 'Escape': return XK.Escape;
+      case 'Insert': return XK.Insert;
+      case 'Delete': return XK.Delete;
+      case 'Home': return XK.Home;
+      case 'End': return XK.End;
+      case 'PageUp': return XK.PageUp;
+      case 'PageDown': return XK.PageDown;
+      case 'ArrowLeft': return XK.Left;
+      case 'ArrowUp': return XK.Up;
+      case 'ArrowRight': return XK.Right;
+      case 'ArrowDown': return XK.Down;
+      case 'Pause': return XK.Pause;
+      case 'PrintScreen': return XK.Print;
+      case 'ContextMenu': case 'Menu': return XK.Menu;
+      case 'AltGraph': return 0xfe03;
+      case 'Help': return 0xff6a;
+      case 'Undo': return 0xff65;
+      case 'Again': return 0xff66;
+      case 'Find': return 0xff68;
+      case 'Cancel': return 0xff69;
+      case 'Select': return 0xff60;
+      case 'Clear': return 0xff0b;
+      case 'Execute': return 0xff62;
+      default:
+        break;
+    }
+    if (/^F([1-9]|1[0-2])$/.test(e.code)) {
+      return XK.F1 + (parseInt(e.code.slice(1), 10) - 1);
+    }
+    const key = e.key;
+    if (key && key !== 'Unidentified' && key !== 'Dead' && key !== 'Process') {
+      const cps = Array.from(key);
+      if (cps.length === 1) {
+        const cp = cps[0].codePointAt(0);
+        if (cp >= 0x20 && cp < 0x7f) return cp;
+        if (cp >= 0xa0 && cp < 0x100) return cp;
+        if (cp >= 0x100) return 0x01000000 + cp;
+      }
+    }
+    return 0;
+  }
+
+  function bindKeyboard() {
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.isComposing || e.key === 'Process' || e.key === 'Dead' || e.key === 'Unidentified') return;
+        if (e.key === 'F11' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+          e.preventDefault();
+          toggleFullscreen();
+          return;
+        }
+        if (!state.ready) return;
+        const ks = keysymFor(e);
+        if (!ks) return;
+        e.preventDefault();
+        if (!state.pressedKeys.has(e.code)) state.pressedKeys.set(e.code, ks);
+        sendKey(ks, 1);
+      },
+      { capture: true }
+    );
+
+    window.addEventListener(
+      'keyup',
+      (e) => {
+        if (e.key === 'F11') return;
+        if (!state.ready) return;
+        let ks = state.pressedKeys.get(e.code);
+        if (ks === undefined) {
+          ks = keysymFor(e);
+          if (!ks) return;
+          e.preventDefault();
+          sendKey(ks, 0);
+          return;
+        }
+        e.preventDefault();
+        state.pressedKeys.delete(e.code);
+        sendKey(ks, 0);
+      },
+      { capture: true }
+    );
+
+    window.addEventListener('blur', () => releaseAllInput(false));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        releaseAllInput(false);
+      } else if (!state.wsOpen && !state.manualClose && !state.fatal) {
+        clearTimeout(state.reconnectTimer);
+        state.backoff = 400;
+        connect();
+      }
+    });
+    window.addEventListener('online', () => {
+      if (!state.wsOpen && !state.manualClose && !state.fatal) {
+        clearTimeout(state.reconnectTimer);
+        state.backoff = 400;
+        connect();
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      state.manualClose = true;
+      try {
+        if (state.ws) state.ws.close();
+      } catch (e) { /* ignore */ }
+    });
+  }
+
+  /* ---------------- fullscreen / UI buttons ---------------- */
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else if (document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+  }
+
+  function bindUi() {
+    els.btnFull.addEventListener('click', toggleFullscreen);
+    document.addEventListener('fullscreenchange', () => {
+      els.btnFull.textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen';
+      els.btnFull.classList.toggle('active', !!document.fullscreenElement);
+      setTimeout(fit, 60);
+    });
+
+    let statsVisible = true;
+    try {
+      statsVisible = localStorage.getItem('vdesk.stats') !== '0';
+    } catch (e) { /* ignore */ }
+    const applyStats = () => {
+      els.stats.classList.toggle('hidden', !statsVisible);
+      els.btnStats.classList.toggle('active', statsVisible);
+    };
+    applyStats();
+    els.btnStats.addEventListener('click', () => {
+      statsVisible = !statsVisible;
+      try {
+        localStorage.setItem('vdesk.stats', statsVisible ? '1' : '0');
+      } catch (e) { /* ignore */ }
+      applyStats();
+    });
+
+    els.btnLogout.addEventListener('click', () => {
+      state.manualClose = true;
+      try {
+        if (state.ws) state.ws.close();
+      } catch (e) { /* ignore */ }
+    });
+
+    els.veilBtn.addEventListener('click', () => {
+      if (state.fatal) {
+        location.reload();
+      } else {
+        clearTimeout(state.reconnectTimer);
+        state.backoff = 400;
+        connect();
+      }
+    });
+
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(() => fit());
+      ro.observe(els.stage);
+    }
+    window.addEventListener('resize', fit);
+
+    setInterval(() => {
+      const now = performance.now();
+      const dt = (now - state.statT0) / 1000;
+      if (dt <= 0) return;
+      const fps = state.frameCount / dt;
+      const kbps = (state.byteCount * 8) / dt / 1000;
+      els.statFps.textContent = state.frameCount > 0 ? (fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1)) : '0';
+      els.statKbps.textContent = String(Math.round(kbps));
+      state.statT0 = now;
+      state.frameCount = 0;
+      state.byteCount = 0;
+    }, 500);
+  }
+
+  /* ---------------- init ---------------- */
+
+  function init() {
+    state.screenCtx = els.screen.getContext('2d', { alpha: false, desynchronized: true });
+    state.cursorCtx = els.cursor.getContext('2d');
+    fit();
+
+    if (typeof WebSocket === 'undefined') {
+      fatal('WebSocket is not available', 'This browser cannot open the desktop stream.');
+      return;
+    }
+    if (typeof VideoDecoder === 'undefined' || typeof EncodedVideoChunk === 'undefined') {
+      fatal(
+        'WebCodecs is not available',
+        'This browser cannot decode the H.264 desktop stream. Use a recent Chrome, Edge, Firefox or Safari.'
+      );
+      return;
+    }
+
+    bindUi();
+    bindMouse();
+    bindKeyboard();
+    setStatus('wait', 'Connecting…');
+    showVeil('Connecting to desktop…', 'Negotiating H.264 stream over WebSocket', false);
+    connect();
+  }
+
+  init();
+})();
