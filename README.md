@@ -18,7 +18,7 @@ Full **Kali Linux Rolling** cloud desktop for CranL apps, with the official **Ka
 ```
 Browser (WebCodecs H.264) ── WSS /desk/ws ── Nginx (auth_request) ── 127.0.0.1:6090 vdesk-agent
      │  canvas + native cursor overlay                                       │  XShm capture + XDamage
-     │  pointer / wheel / keyboard → INPUT frames                            │  BGRX → I420 → x264 (Main, AVCC)
+     │  pointer / wheel / keyboard → INPUT frames                            │  BGRX → I420 → x264 (Baseline 60fps, AVCC)
      └─ /desk/ static client (index.html, app.js, style.css)                 │  XTest input injection; XFixes cursor
                                                                              ▼
                                                                Xvfb :1 (VNC_RESOLUTION, DAMAGE/SHM/XFIXES/XTEST)
@@ -43,7 +43,7 @@ Browser (WebCodecs H.264) ── WSS /desk/ws ── Nginx (auth_request) ──
 | `0x13 SET_QUALITY` | C→S | `[u8 crf]` (reserved) |
 | `0x14 PING` | C→S | opaque 8 bytes → PONG |
 
-**Agent behaviour:** single-threaded `poll()` loop with up to 12 WebSocket clients (broadcast video, per-client keyframe resync when a slow client falls behind `HIGH_WATER`, hard drop at 4 MiB); encoding only happens on XDamage events, capped at `VNC_FPS`, and nothing is encoded while the screen is static. The loop drains Xlib-buffered events before `poll()` so fresh damage never sleeps through its frame slot. x264 runs the `ultrafast` preset with the **Main profile** (`avc1.4d401f` at 720p) plus CABAC and deblocking re-enabled, `zerolatency`, `bframes=0`, single thread (no sliced threads), CRF 22, VBV cap 6000 kbps, and no periodic IDR (`VDESK_KEYINT=0` → infinite keyint): keyframes are produced on demand only (first frame, new client, `KEYFRAME_REQ`, decoder recovery). BGRX→I420 uses an SSE2 path (BT.601 limited range, scalar tail). The browser client coalesces decoded frames onto `requestAnimationFrame`, keeping only the newest. Encoder tuning env vars: `VDESK_PRESET`, `VDESK_CRF`, `VDESK_MAXRATE_KBPS`, `VDESK_THREADS`, `VDESK_KEYINT` (0 = on-demand IDR only).
+**Agent behaviour ("Turbo 60"):** event-driven `ppoll()` loop with up to 12 WebSocket clients (broadcast video, per-client keyframe resync when a slow client falls behind `HIGH_WATER`, hard drop at 4 MiB); encoding only happens on XDamage events, paced at sub-millisecond 60fps slots (`VNC_FPS=60`), and nothing is encoded while the screen is static. The loop drains Xlib-buffered events before `ppoll()` so fresh damage never sleeps through its frame slot. x264 runs the `ultrafast` preset with the **Baseline profile** (`avc1.42…`, CAVLC, deblocking disabled), `zerolatency`, `bframes=0`, **frame threads=2** (one frame of pipeline delay, drained by a duplicate P-frame when motion stops so the latest frame is always shown), CRF 22, VBV cap 6000 kbps, and no periodic IDR (`VDESK_KEYINT=0` → infinite keyint): keyframes are produced on demand only (first frame, new client, `KEYFRAME_REQ`, decoder recovery). BGRX→I420 uses an SSE2 path (BT.601 limited range, scalar tail). The stats line every 10s reports `enc avg` plus separate `cap`, `cvt`, `x264` phase times. The browser client asks WebCodecs for hardware decoding (`prefer-hardware`, automatic software fallback, decode-queue limit of 8 frames) and coalesces decoded frames onto `requestAnimationFrame`, keeping only the newest. Encoder tuning env vars: `VDESK_PRESET`, `VDESK_CRF`, `VDESK_MAXRATE_KBPS`, `VDESK_THREADS` (1 = synchronous, 2 = frame-threaded), `VDESK_KEYINT` (0 = on-demand IDR only).
 
 **Nginx routes:** `/` → `/desk/`, `= /desk/ws` → `127.0.0.1:6090/ws` (WebSocket upgrade, buffering off, 86400 s timeouts, cookie auth), `/desk/` → static alias `/system-init/vdesk/web/`, legacy `/vnc.html`, `/_kasm/`, `/websockify`, `/_novnc/` → 302 `/desk/`, `/_proxy/` → port gateway (unchanged).
 
@@ -61,17 +61,17 @@ Browser (WebCodecs H.264) ── WSS /desk/ws ── Nginx (auth_request) ──
 | `BACKUP_PART_BYTES` | no | `1887436800` (1.8 GiB) | Max size per Telegram document before splitting into parts; keep below 2,000,000,000 for non-Premium accounts |
 | `TELEGRAM_TEST_DIR` | CI only | — | Use a local directory instead of Telegram (local backend also supports multipart and restore) |
 | `VNC_PASSWORD` | no | `ubuntu1234` (warned) | Web desktop login / Port Router / Port Gateway password |
-| `VNC_RESOLUTION`, `VNC_FPS` | no | `1280x720`, `30` | Xvfb desktop size and max capture/encode rate (e.g. `1024x576`, `24` for slow links) |
+| `VNC_RESOLUTION`, `VNC_FPS` | no | `1280x720`, `60` | Xvfb desktop size and max capture/encode rate (e.g. `1024x576`, `30` for slow links) |
 | `PORT` | no | `6080` | Public web desktop port |
 | `ISOLATE_RESOURCES` | no | `true` | Enable libcgroup LD_PRELOAD isolation |
-| `TAILSCALE_API_KEY`, `TAILSCALE_AUTHKEY`, `TAILSCALE_HOSTNAME`, `TAILSCALE_FUNNEL` | no | — | Tailscale VPN / Funnel configuration |
+| `TAILSCALE_API_KEY`, `TAILSCALE_AUTHKEY`, `TAILSCALE_HOSTNAME`, `TAILSCALE_FUNNEL` | no | - | Tailscale VPN: tailnet HTTPS via `tailscale serve` always configured; `TAILSCALE_FUNNEL=true` also exposes public Funnel HTTPS. With `TAILSCALE_API_KEY`, stale offline devices named `TAILSCALE_HOSTNAME` are removed on boot and the node is renamed to that bare hostname (stable `https://<TAILSCALE_HOSTNAME>.<tailnet>.ts.net/` URL). |
 | `TZ` | no | — | Timezone (e.g. `Africa/Cairo`) |
 
 Secrets are written once at boot to `/run/secrets/*` (mode `600`) and removed from the process environment before any desktop/service process starts. `/run/secrets/auth.json` holds the login password + cookie signing secret for `desktop-auth`. Unlike v5, there is **no** KasmVNC backend password or nginx BasicAuth include any more.
 
 ## Connecting
 
-1. Open the app URL (e.g. `https://my-deskitop-…cranl.net/`).
+1. Open the app URL — primary is the Tailscale HTTPS URL `https://<TAILSCALE_HOSTNAME>.<tailnet>.ts.net/` (valid certificate via Tailscale Serve; direct WireGuard when your device is on the tailnet, otherwise public Funnel when enabled). The CranL URL (e.g. `https://my-deskitop-…cranl.net/`) remains available as a fallback.
 2. You are redirected to `/desk/` and then `/login`. Enter `VNC_PASSWORD`.
 3. The original Kali XFCE desktop opens in the vdesk canvas (Whisker menu with all Kali tools, Kali panel/theme/wallpaper). The cookie lasts 30 days per browser; `/logout` clears it.
 4. Use the top bar to toggle **Stats** (fps, kbps, RTT, resolution), enter **Fullscreen** (also `F11`), or **Logout**.

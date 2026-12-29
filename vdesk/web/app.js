@@ -72,6 +72,7 @@
     frameUs: 33333,
     codec: '',
     desc: null,
+    hwAccel: 'prefer-hardware',
     session: '',
     agentVersion: '',
 
@@ -399,6 +400,7 @@
         error: (err) => {
           if (state.decoder !== dec) return;
           logWarn('decoder error', err && err.message ? err.message : err);
+          if (state.hwAccel === 'prefer-hardware') state.hwAccel = 'no-preference';
           state.decoder = null;
           try {
             dec.close();
@@ -414,7 +416,7 @@
         codec: state.codec,
         description: state.desc,
         optimizeForLatency: true,
-        hardwareAcceleration: 'no-preference',
+        hardwareAcceleration: state.hwAccel,
       });
       state.decoder = dec;
       state.awaitingKey = true;
@@ -422,6 +424,11 @@
     } catch (err) {
       logWarn('decoder configure failed', err);
       state.decoder = null;
+      if (state.hwAccel !== 'no-preference') {
+        state.hwAccel = 'no-preference';
+        configureDecoder();
+        return;
+      }
       fatal('Cannot start H.264 decoder (' + state.codec + ')', err && err.message ? err.message : String(err));
     }
   }
@@ -494,7 +501,7 @@
       if (!isKey) return;
       state.awaitingKey = false;
     }
-    if (dec.decodeQueueSize > 20) {
+    if (dec.decodeQueueSize > 8) {
       recoverDecoder('decode queue');
       return;
     }
@@ -580,6 +587,7 @@
     els.screen.height = h;
     state.ready = true;
     state.firstFrame = false;
+    state.hwAccel = 'prefer-hardware';
     configureDecoder();
     if (state.fatal) return;
     fit();

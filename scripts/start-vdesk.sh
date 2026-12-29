@@ -13,7 +13,7 @@ if [ -f /run/secrets/runtime.env ]; then
 fi
 
 VNC_RESOLUTION="${VNC_RESOLUTION:-1280x720}"
-VNC_FPS="${VNC_FPS:-30}"
+VNC_FPS="${VNC_FPS:-60}"
 case "$VNC_RESOLUTION" in
   [0-9]*x[0-9]*) ;;
   *) VNC_RESOLUTION="1280x720" ;;
@@ -33,18 +33,17 @@ if [ "$H" -gt 1600 ]; then H=1600; fi
 VNC_RESOLUTION="${W}x${H}"
 
 case "$VNC_FPS" in
-  ''|*[!0-9]*) VNC_FPS=30 ;;
+  ''|*[!0-9]*) VNC_FPS=60 ;;
 esac
 if [ "$VNC_FPS" -lt 5 ]; then VNC_FPS=5; fi
 if [ "$VNC_FPS" -gt 60 ]; then VNC_FPS=60; fi
 
-# Optional encoder tuning (defaults chosen for 2 vCPU / 2 GiB containers:
-# single-thread ultrafast Main keeps ~30 fps encode times well under budget;
-# IDR frames are produced on demand for new clients, 0 = no periodic IDR).
+# Optional encoder tuning ("Turbo 60" defaults for 2 vCPU / 2 GiB containers:
+# ultrafast Baseline, no CABAC/deblocking, frame threads=2, on-demand IDR only).
 VDESK_PRESET="${VDESK_PRESET:-ultrafast}"
 VDESK_CRF="${VDESK_CRF:-22}"
 VDESK_MAXRATE_KBPS="${VDESK_MAXRATE_KBPS:-6000}"
-VDESK_THREADS="${VDESK_THREADS:-1}"
+VDESK_THREADS="${VDESK_THREADS:-2}"
 VDESK_KEYINT="${VDESK_KEYINT:-0}"
 VDESK_PORT="${VDESK_PORT:-6090}"
 

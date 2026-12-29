@@ -38,10 +38,10 @@ route list || true
 echo ""
 if [ -f /run/tailscale/info.env ]; then
   . /run/tailscale/info.env
-  echo "--- Tailscale VPN & Funnel ---"
+  echo "--- Tailscale VPN / Serve / Funnel ---"
   echo "Tailscale IP   : ${TS_IP:-N/A}"
   echo "Tailscale DNS  : ${TS_DNS:-N/A}"
-  [ -n "${TS_DIRECT_URL:-}" ] && echo "Direct URL     : $TS_DIRECT_URL"
+  [ -n "${TS_HTTPS_URL:-}" ] && echo "HTTPS URL      : $TS_HTTPS_URL"
   [ -n "${TS_FUNNEL_URL:-}" ] && echo "Funnel URL     : $TS_FUNNEL_URL"
   [ -n "${TS_PROXY_URL:-}" ] && echo "Gateway Proxy  : $TS_PROXY_URL"
   echo ""
