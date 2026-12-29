@@ -2,7 +2,7 @@
  * vdesk-agent — in-house low-latency web desktop server for Linux/X11 (protocol VDS1).
  *
  * Pipeline: Xvfb (X11) -> XShm capture + XDamage damage events -> BGRX->I420 ->
- * x264 (zerolatency, baseline, AVCC) -> WebSocket (RFC6455, binary frames) and
+ * x264 (zerolatency, Main profile, AVCC) -> WebSocket (RFC6455, binary frames) and
  * XTest input injection. No VNC, no external network services, loopback only.
  *
  * VDS1 frame header (12 bytes, big-endian):
@@ -11,7 +11,7 @@
  * Server -> client types:
  *   0x01 WELCOME   JSON  {"proto":1,"server":"vdesk",...}
  *   0x02 CONFIG    [u16 w][u16 h][u8 fps][u8 codec=1][u16 desc_len][avcC...]
- *   0x03 VIDEO     raw AVCC (4-byte length prefixed NAL units); flags: 1=KEY, 2=CLEANUP
+ *   0x03 VIDEO     raw AVCC (4-byte length prefixed NAL units); flags: 1=KEY (2=CLEANUP reserved)
  *   0x04 PONG      echo of the 8-byte PING payload
  *   0x05 ERROR     JSON {"code":"...","message":"..."}
  *   0x06 CURSOR    [u16 x][u16 y][u16 hot_x][u16 hot_y][u16 w][u16 h] + optional
@@ -62,8 +62,15 @@
 #include <X11/extensions/XTest.h>
 #include <x264.h>
 
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
+
 #ifndef VDESK_VERSION
 #define VDESK_VERSION "6.0.0"
+#endif
+#ifndef X264_KEYINT_MAX_INFINITE
+#define X264_KEYINT_MAX_INFINITE (1 << 30)
 #endif
 #ifndef XkbUseCoreKbd
 #define XkbUseCoreKbd 0x0100
@@ -380,8 +387,7 @@ typedef struct {
     int crf;
     int maxrate; /* kbps */
     int threads;
-    int idle_ms;
-    int keyint;
+    int keyint; /* 0 = no periodic IDR (on-demand only) */
     const char *preset;
 } config_t;
 
@@ -463,8 +469,6 @@ typedef struct {
 
     /* main loop state */
     bool dirty;
-    bool cleanup_sent;
-    int64_t last_frame_ms;
     int64_t next_frame_ms;
     int64_t retry_after_ms;
     uint32_t video_seq;
@@ -486,7 +490,7 @@ static char g_session[17];
 static void client_close(client_t *c, const char *reason);
 static void handle_input(const uint8_t *p, size_t n);
 static bool encode_frame(agent_t *a, bool force_idr, bool *out_key, const uint8_t **out_data, size_t *out_len);
-static void broadcast_video(agent_t *a, bool is_key, bool cleanup, const uint8_t *data, size_t len);
+static void broadcast_video(agent_t *a, bool is_key, const uint8_t *data, size_t len);
 static void send_cursor(agent_t *a, bool include_image);
 static void send_config(client_t *c);
 
@@ -1235,7 +1239,6 @@ static void x_handle_events(agent_t *a)
             XDamageNotifyEvent *de = (XDamageNotifyEvent *)&ev;
             XDamageSubtract(a->dpy, de->damage, None, None);
             a->dirty = true;
-            a->cleanup_sent = false;
         } else if (a->have_fixes && ev.type == a->fixes_ev_base + XFixesCursorNotify) {
             a->cursor_dirty = true;
         } else if (ev.type == MappingNotify) {
@@ -1635,8 +1638,9 @@ static inline uint8_t clamp8(int v, int lo, int hi)
     return (uint8_t)(v < lo ? lo : (v > hi ? hi : v));
 }
 
-static void convert_i420(const uint8_t *src, int src_stride, int W, int H, uint8_t *yp, int ystride,
-                         uint8_t *up, int ustride, uint8_t *vp, int vstride)
+/* BT.601 limited-range reference path (also used for the <8 px column tail). */
+static void convert_i420_scalar(const uint8_t *src, int src_stride, int W, int H, uint8_t *yp, int ystride,
+                                uint8_t *up, int ustride, uint8_t *vp, int vstride)
 {
     for (int y = 0; y < H; y += 2) {
         const uint32_t *s0 = (const uint32_t *)(src + (size_t)y * (size_t)src_stride);
@@ -1652,20 +1656,111 @@ static void convert_i420(const uint8_t *src, int src_stride, int W, int H, uint8
             int b10 = (int)(p10 & 0xff), g10 = (int)((p10 >> 8) & 0xff), r10 = (int)((p10 >> 16) & 0xff);
             int b11 = (int)(p11 & 0xff), g11 = (int)((p11 >> 8) & 0xff), r11 = (int)((p11 >> 16) & 0xff);
 
-            y0[x] = clamp8(((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16, 16, 235);
-            y0[x + 1] = clamp8(((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16, 16, 235);
-            y1[x] = clamp8(((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16, 16, 235);
-            y1[x + 1] = clamp8(((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16, 16, 235);
+            y0[x] = clamp8(((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16, 16, 235);
+            y0[x + 1] = clamp8(((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16, 16, 235);
+            y1[x] = clamp8(((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16, 16, 235);
+            y1[x + 1] = clamp8(((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16, 16, 235);
 
             int rs = r00 + r01 + r10 + r11;
             int gs = g00 + g01 + g10 + g11;
             int bs = b00 + b01 + b10 + b11;
-            int uu = ((-26 * rs - 87 * gs + 112 * bs + 512) >> 10) + 128;
-            int vv = ((112 * rs - 102 * gs - 10 * bs + 512) >> 10) + 128;
-            u[x >> 1] = clamp8(uu, 16, 240);
-            v[x >> 1] = clamp8(vv, 16, 240);
+            u[x >> 1] = clamp8(((-38 * rs - 74 * gs + 112 * bs + 512) >> 10) + 128, 16, 240);
+            v[x >> 1] = clamp8(((112 * rs - 94 * gs - 18 * bs + 512) >> 10) + 128, 16, 240);
         }
     }
+}
+
+#if defined(__SSE2__)
+/* 4 consecutive BGRX pixels -> 4 luma samples (dword lanes). */
+static inline __m128i y4_sse2(__m128i v, const __m128i zero, const __m128i cy)
+{
+    __m128i lo = _mm_unpacklo_epi8(v, zero);
+    __m128i hi = _mm_unpackhi_epi8(v, zero);
+    __m128i m0 = _mm_madd_epi16(lo, cy);
+    __m128i m1 = _mm_madd_epi16(hi, cy);
+    __m128i s0 = _mm_add_epi32(m0, _mm_shuffle_epi32(m0, _MM_SHUFFLE(2, 3, 0, 1)));
+    __m128i s1 = _mm_add_epi32(m1, _mm_shuffle_epi32(m1, _MM_SHUFFLE(2, 3, 0, 1)));
+    __m128i y = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(s0), _mm_castsi128_ps(s1), _MM_SHUFFLE(2, 0, 2, 0)));
+    return _mm_add_epi32(_mm_srai_epi32(_mm_add_epi32(y, _mm_set1_epi32(128)), 8), _mm_set1_epi32(16));
+}
+
+/* Sum two BGRX rows (4 pixels each) -> two 2x2 chroma blocks as 4 x 16-bit sums each. */
+static inline __m128i ch4_sse2(__m128i v, __m128i w, const __m128i zero)
+{
+    __m128i a = _mm_add_epi16(_mm_unpacklo_epi8(v, zero), _mm_unpacklo_epi8(w, zero));
+    __m128i b = _mm_add_epi16(_mm_unpackhi_epi8(v, zero), _mm_unpackhi_epi8(w, zero));
+    a = _mm_add_epi16(a, _mm_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 3, 2)));
+    b = _mm_add_epi16(b, _mm_shuffle_epi32(b, _MM_SHUFFLE(1, 0, 3, 2)));
+    return _mm_unpacklo_epi64(a, b);
+}
+
+static inline __m128i pack4_sse2(__m128i q)
+{
+    return _mm_packus_epi16(_mm_packs_epi32(q, q), q);
+}
+
+/* Processes x in [0, W) with W a multiple of 8; W and H must be even. */
+static void convert_i420_sse2(const uint8_t *src, int src_stride, int W, int H, uint8_t *yp, int ystride,
+                              uint8_t *up, int ustride, uint8_t *vp, int vstride)
+{
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i cy = _mm_setr_epi16(25, 129, 66, 0, 25, 129, 66, 0);
+    const __m128i cu = _mm_setr_epi16(112, -74, -38, 0, 112, -74, -38, 0);
+    const __m128i cv = _mm_setr_epi16(-18, -94, 112, 0, -18, -94, 112, 0);
+    const __m128i r512 = _mm_set1_epi32(512);
+    const __m128i r128 = _mm_set1_epi32(128);
+    for (int y = 0; y < H; y += 2) {
+        const uint8_t *r0 = src + (size_t)y * (size_t)src_stride;
+        const uint8_t *r1 = r0 + src_stride;
+        uint8_t *y0 = yp + (size_t)y * (size_t)ystride;
+        uint8_t *y1 = y0 + ystride;
+        uint8_t *u = up + (size_t)(y >> 1) * (size_t)ustride;
+        uint8_t *v = vp + (size_t)(y >> 1) * (size_t)vstride;
+        for (int x = 0; x + 8 <= W; x += 8) {
+            __m128i a0 = _mm_loadu_si128((const __m128i *)(r0 + (size_t)x * 4));
+            __m128i a1 = _mm_loadu_si128((const __m128i *)(r0 + (size_t)(x + 4) * 4));
+            __m128i b0 = _mm_loadu_si128((const __m128i *)(r1 + (size_t)x * 4));
+            __m128i b1 = _mm_loadu_si128((const __m128i *)(r1 + (size_t)(x + 4) * 4));
+            __m128i yw0 = _mm_packs_epi32(y4_sse2(a0, zero, cy), y4_sse2(a1, zero, cy));
+            _mm_storel_epi64((__m128i *)(y0 + x), _mm_packus_epi16(yw0, yw0));
+            __m128i yw1 = _mm_packs_epi32(y4_sse2(b0, zero, cy), y4_sse2(b1, zero, cy));
+            _mm_storel_epi64((__m128i *)(y1 + x), _mm_packus_epi16(yw1, yw1));
+            __m128i sab0 = ch4_sse2(a0, b0, zero);
+            __m128i sab1 = ch4_sse2(a1, b1, zero);
+            __m128i ua = _mm_madd_epi16(sab0, cu);
+            ua = _mm_add_epi32(ua, _mm_shuffle_epi32(ua, _MM_SHUFFLE(2, 3, 0, 1)));
+            __m128i ub = _mm_madd_epi16(sab1, cu);
+            ub = _mm_add_epi32(ub, _mm_shuffle_epi32(ub, _MM_SHUFFLE(2, 3, 0, 1)));
+            __m128i va = _mm_madd_epi16(sab0, cv);
+            va = _mm_add_epi32(va, _mm_shuffle_epi32(va, _MM_SHUFFLE(2, 3, 0, 1)));
+            __m128i vb = _mm_madd_epi16(sab1, cv);
+            vb = _mm_add_epi32(vb, _mm_shuffle_epi32(vb, _MM_SHUFFLE(2, 3, 0, 1)));
+            __m128i uq = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(ua), _mm_castsi128_ps(ub), _MM_SHUFFLE(2, 0, 2, 0)));
+            __m128i vq = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(va), _mm_castsi128_ps(vb), _MM_SHUFFLE(2, 0, 2, 0)));
+            uq = _mm_add_epi32(_mm_srai_epi32(_mm_add_epi32(uq, r512), 10), r128);
+            vq = _mm_add_epi32(_mm_srai_epi32(_mm_add_epi32(vq, r512), 10), r128);
+            uint32_t upx = (uint32_t)_mm_cvtsi128_si32(pack4_sse2(uq));
+            uint32_t vpx = (uint32_t)_mm_cvtsi128_si32(pack4_sse2(vq));
+            memcpy(u + (x >> 1), &upx, 4);
+            memcpy(v + (x >> 1), &vpx, 4);
+        }
+    }
+}
+#endif
+
+static void convert_i420(const uint8_t *src, int src_stride, int W, int H, uint8_t *yp, int ystride,
+                         uint8_t *up, int ustride, uint8_t *vp, int vstride)
+{
+#if defined(__SSE2__)
+    int w8 = W & ~7;
+    if (w8 > 0)
+        convert_i420_sse2(src, src_stride, w8, H, yp, ystride, up, ustride, vp, vstride);
+    if (w8 < W)
+        convert_i420_scalar(src + (size_t)w8 * 4, src_stride, W - w8, H, yp + w8, ystride, up + (w8 >> 1),
+                            ustride, vp + (w8 >> 1), vstride);
+#else
+    convert_i420_scalar(src, src_stride, W, H, yp, ystride, up, ustride, vp, vstride);
+#endif
 }
 
 /* ---------------- x264 encoder ---------------- */
@@ -1684,9 +1779,13 @@ static bool enc_init(agent_t *a)
     p->i_fps_den = 1;
     p->b_vfr_input = 0;
     p->i_threads = a->cfg.threads;
-    p->b_sliced_threads = 1;
-    p->i_keyint_max = a->cfg.keyint;
-    p->i_keyint_min = a->cfg.keyint;
+    p->b_sliced_threads = a->cfg.threads > 1 ? 1 : 0;
+    if (a->cfg.keyint > 0) {
+        p->i_keyint_max = a->cfg.keyint;
+        p->i_keyint_min = a->cfg.keyint;
+    } else {
+        p->i_keyint_max = X264_KEYINT_MAX_INFINITE;
+    }
     p->i_scenecut_threshold = 0;
     p->i_bframe = 0;
     p->b_open_gop = 0;
@@ -1701,8 +1800,12 @@ static bool enc_init(agent_t *a)
     p->rc.i_vbv_buffer_size = a->cfg.maxrate;
     p->rc.b_mb_tree = 0;
     p->i_log_level = X264_LOG_ERROR;
-    if (x264_param_apply_profile(p, "baseline") != 0) {
-        logmsg("x264: cannot apply baseline profile");
+    /* Presets like ultrafast disable CABAC/deblocking; Main profile + these
+     * two flags gives better quality per bit for a desktop while staying fast. */
+    p->b_cabac = 1;
+    p->b_deblocking_filter = 1;
+    if (x264_param_apply_profile(p, "main") != 0) {
+        logmsg("x264: cannot apply main profile");
         return false;
     }
     a->enc = x264_encoder_open(p);
@@ -1764,9 +1867,10 @@ static bool enc_init(agent_t *a)
     a->pic_in.i_type = X264_TYPE_KEYFRAME;
     a->pic_in.i_pts = 0;
     a->pic_out.i_pts = 0;
-    logmsg("x264 ready: preset=%s crf=%d maxrate=%dkbps threads=%d keyint=%d profile=%02x%02x%02x avcC=%zu bytes",
-           a->cfg.preset, a->cfg.crf, a->cfg.maxrate, a->cfg.threads, a->cfg.keyint, av[1], av[2], av[3],
-           a->avcc_len);
+    logmsg("x264 ready: preset=%s profile=main crf=%d maxrate=%dkbps threads=%d sliced=%d keyint=%d "
+           "profile=%02x%02x%02x avcC=%zu bytes",
+           a->cfg.preset, a->cfg.crf, a->cfg.maxrate, a->cfg.threads, p->b_sliced_threads, a->cfg.keyint, av[1],
+           av[2], av[3], a->avcc_len);
     return true;
 }
 
@@ -1816,9 +1920,9 @@ static bool encode_frame(agent_t *a, bool force_idr, bool *out_key, const uint8_
     return true;
 }
 
-static void broadcast_video(agent_t *a, bool is_key, bool cleanup, const uint8_t *data, size_t len)
+static void broadcast_video(agent_t *a, bool is_key, const uint8_t *data, size_t len)
 {
-    uint8_t flags = (uint8_t)((is_key ? VDS_FLAG_KEY : 0) | (cleanup ? VDS_FLAG_CLEANUP : 0));
+    uint8_t flags = (uint8_t)(is_key ? VDS_FLAG_KEY : 0);
     uint32_t seq = ++a->video_seq;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client_t *c = &g_clients[i];
@@ -1891,7 +1995,7 @@ static void usage(const char *prog)
 {
     fprintf(stderr,
             "usage: %s [--display :1] [--listen 127.0.0.1:6090] [--fps N] [--crf N] [--preset NAME]\n"
-            "          [--maxrate KBPS] [--threads N] [--idle-ms MS] [--keyint FRAMES]\n",
+            "          [--maxrate KBPS] [--threads N] [--keyint FRAMES (0=on-demand only)]\n",
             prog);
 }
 
@@ -1925,12 +2029,11 @@ int main(int argc, char **argv)
     a->cfg.fps = env_int("VDESK_FPS", 30);
     a->cfg.crf = env_int("VDESK_CRF", 22);
     a->cfg.maxrate = env_int("VDESK_MAXRATE_KBPS", 6000);
-    a->cfg.threads = env_int("VDESK_THREADS", 2);
-    a->cfg.idle_ms = env_int("VDESK_IDLE_MS", 350);
+    a->cfg.threads = env_int("VDESK_THREADS", 1);
     a->cfg.keyint = env_int("VDESK_KEYINT", 0);
     a->cfg.preset = getenv("VDESK_PRESET");
     if (!a->cfg.preset || !*a->cfg.preset)
-        a->cfg.preset = "superfast";
+        a->cfg.preset = "ultrafast";
 
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -1960,8 +2063,6 @@ int main(int argc, char **argv)
             a->cfg.maxrate = atoi(argv[++i]);
         } else if (strcmp(arg, "--threads") == 0 && i + 1 < argc) {
             a->cfg.threads = atoi(argv[++i]);
-        } else if (strcmp(arg, "--idle-ms") == 0 && i + 1 < argc) {
-            a->cfg.idle_ms = atoi(argv[++i]);
         } else if (strcmp(arg, "--keyint") == 0 && i + 1 < argc) {
             a->cfg.keyint = atoi(argv[++i]);
         } else {
@@ -1985,13 +2086,9 @@ int main(int argc, char **argv)
         a->cfg.threads = 1;
     if (a->cfg.threads > 8)
         a->cfg.threads = 8;
-    if (a->cfg.idle_ms < 100)
-        a->cfg.idle_ms = 100;
-    if (a->cfg.idle_ms > 10000)
-        a->cfg.idle_ms = 10000;
-    if (a->cfg.keyint <= 0)
-        a->cfg.keyint = a->cfg.fps * 2;
-    if (a->cfg.keyint < a->cfg.fps)
+    if (a->cfg.keyint < 0)
+        a->cfg.keyint = 0;
+    if (a->cfg.keyint > 0 && a->cfg.keyint < a->cfg.fps)
         a->cfg.keyint = a->cfg.fps;
     if (a->cfg.port < 1 || a->cfg.port > 65535) {
         logmsg("invalid port %d", a->cfg.port);
@@ -2065,10 +2162,8 @@ int main(int argc, char **argv)
     while (!g_stop) {
         int64_t now = now_ms();
         x_handle_events(a);
-        if (!a->have_damage) {
+        if (!a->have_damage)
             a->dirty = true;
-            a->cleanup_sent = false;
-        }
 
         bool any_ready = false, any_need_key = false;
         for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -2081,7 +2176,7 @@ int main(int argc, char **argv)
         }
 
         if (any_ready && now >= a->retry_after_ms) {
-            bool do_encode = false, force_idr = false, cleanup_flag = false;
+            bool do_encode = false, force_idr = false;
             if (a->dirty) {
                 if (now >= a->next_frame_ms) {
                     do_encode = true;
@@ -2090,25 +2185,17 @@ int main(int argc, char **argv)
             } else if (any_need_key) {
                 do_encode = true;
                 force_idr = true;
-            } else if (!a->cleanup_sent && a->last_frame_ms > 0 &&
-                       now - a->last_frame_ms >= a->cfg.idle_ms) {
-                do_encode = true;
-                force_idr = true;
-                cleanup_flag = true;
             }
             if (do_encode) {
                 double t0 = mono_sec();
                 bool is_key = false;
                 const uint8_t *data = NULL;
                 size_t len = 0;
-                bool was_dirty = a->dirty;
                 if (encode_frame(a, force_idr, &is_key, &data, &len)) {
                     double dt = mono_sec() - t0;
-                    broadcast_video(a, is_key, cleanup_flag, data, len);
-                    a->last_frame_ms = now_ms();
+                    broadcast_video(a, is_key, data, len);
                     a->next_frame_ms = now + 1000 / a->cfg.fps;
                     a->dirty = false;
-                    a->cleanup_sent = cleanup_flag || (!was_dirty && is_key);
                     a->total_frames++;
                     if (is_key)
                         a->total_keys++;
@@ -2224,10 +2311,6 @@ int main(int argc, char **argv)
             } else if (needk2) {
                 if (a->retry_after_ms < deadline)
                     deadline = a->retry_after_ms;
-            } else if (!a->cleanup_sent && a->last_frame_ms > 0) {
-                int64_t d = a->last_frame_ms + a->cfg.idle_ms;
-                if (d < deadline)
-                    deadline = d;
             }
         }
         int timeout = (int)(deadline - n2);

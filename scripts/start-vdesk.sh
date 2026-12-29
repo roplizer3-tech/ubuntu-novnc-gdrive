@@ -38,13 +38,14 @@ esac
 if [ "$VNC_FPS" -lt 5 ]; then VNC_FPS=5; fi
 if [ "$VNC_FPS" -gt 60 ]; then VNC_FPS=60; fi
 
-# Optional encoder tuning (defaults chosen for 2 vCPU / 2 GiB containers).
-VDESK_PRESET="${VDESK_PRESET:-superfast}"
+# Optional encoder tuning (defaults chosen for 2 vCPU / 2 GiB containers:
+# single-thread ultrafast Main keeps ~30 fps encode times well under budget;
+# IDR frames are produced on demand for new clients, 0 = no periodic IDR).
+VDESK_PRESET="${VDESK_PRESET:-ultrafast}"
 VDESK_CRF="${VDESK_CRF:-22}"
 VDESK_MAXRATE_KBPS="${VDESK_MAXRATE_KBPS:-6000}"
-VDESK_THREADS="${VDESK_THREADS:-2}"
-VDESK_IDLE_MS="${VDESK_IDLE_MS:-350}"
-VDESK_KEYINT="${VDESK_KEYINT:-$(( VNC_FPS * 2 ))}"
+VDESK_THREADS="${VDESK_THREADS:-1}"
+VDESK_KEYINT="${VDESK_KEYINT:-0}"
 VDESK_PORT="${VDESK_PORT:-6090}"
 
 DISPLAY_NUM="${VDESK_DISPLAY:-:1}"
@@ -112,7 +113,6 @@ echo "[vdesk] starting vdesk-agent on 127.0.0.1:${VDESK_PORT}"
   --crf "$VDESK_CRF" \
   --maxrate "$VDESK_MAXRATE_KBPS" \
   --threads "$VDESK_THREADS" \
-  --idle-ms "$VDESK_IDLE_MS" \
   --keyint "$VDESK_KEYINT" &
 AGENT_PID=$!
 
