@@ -512,6 +512,12 @@ jobs:
           docker exec ci-test bash -c '
             set -e
             echo "ci_persist_ok" > /root/ci_ok.txt
+            echo "ci_varlib_ok" > /var/lib/ci_state.txt
+            echo "ci_log_ok" > /var/log/ci_state.log
+            echo "ci_srv_ok" > /srv/ci_srv.txt
+            echo "ci_boot_ok" > /boot/ci_boot.txt
+            mkdir -p /var/spool/ci_dir
+            echo "ci_spool_ok" > /var/spool/ci_dir/state.txt
             # Simulate a v5 snapshot before archiving: old per-user UI stamp and
             # a stale KasmVNC web bundle under persisted /usr.
             echo "v5.0.1-kali" > /root/.config/.novnc-ui-version
@@ -527,7 +533,14 @@ jobs:
           [ "$PART_COUNT" -ge 2 ]
           cat "${PART_FILES[@]}" > /tmp/ci-verify-backup.tar.zst
           tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./.image_version
+          tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./.backup_format
           tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./root/ci_ok.txt
+          tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./var/lib/ci_state.txt
+          tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./var/log/ci_state.log
+          tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./srv/ci_srv.txt
+          tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./boot/ci_boot.txt
+          tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./var/spool/ci_dir/state.txt
+          docker exec ci-test grep -q "^BACKUP_INTERVAL='43200'$" /run/secrets/telegram.env
           if tar -I zstd -tf /tmp/ci-verify-backup.tar.zst ./etc/resolv.conf >/dev/null 2>&1; then
             echo "ERROR: ./etc/resolv.conf should not be in archive!"
             exit 1
@@ -563,6 +576,11 @@ jobs:
 
           RESTORED_VAL=$(docker exec ci-test-restore cat /root/ci_ok.txt)
           [ "$RESTORED_VAL" = "ci_persist_ok" ]
+          [ "$(docker exec ci-test-restore cat /var/lib/ci_state.txt)" = "ci_varlib_ok" ]
+          [ "$(docker exec ci-test-restore cat /var/log/ci_state.log)" = "ci_log_ok" ]
+          [ "$(docker exec ci-test-restore cat /srv/ci_srv.txt)" = "ci_srv_ok" ]
+          [ "$(docker exec ci-test-restore cat /boot/ci_boot.txt)" = "ci_boot_ok" ]
+          [ "$(docker exec ci-test-restore cat /var/spool/ci_dir/state.txt)" = "ci_spool_ok" ]
 
           echo "Checking restored container runtimes and Kali XFCE config..."
           docker exec ci-test-restore node --version | grep -q '^v26\.15\.1$'

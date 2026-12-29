@@ -18,7 +18,7 @@ fi
 
 TELEGRAM_CHAT="${TELEGRAM_CHAT:-me}"
 BACKUP_NAME="${BACKUP_NAME:-default}"
-BACKUP_INTERVAL="${BACKUP_INTERVAL:-10800}"
+BACKUP_INTERVAL="${BACKUP_INTERVAL:-43200}"
 BACKUP_KEEP="${BACKUP_KEEP:-1}"
 
 REMOTE_ARCHIVE="${BACKUP_NAME}.tar.zst"
@@ -100,41 +100,46 @@ do_backup() {
 
   local tmp tar_rc=0 upload_rc=0
   tmp="$(mktemp /tmp/telegram-backup.XXXXXX.tar.zst)"
+  local excludes=(
+    --exclude='./etc/resolv.conf'
+    --exclude='./etc/hostname'
+    --exclude='./etc/hosts'
+    --exclude='./root/.cache'
+    --exclude='./root/.npm'
+    --exclude='./root/.local/share/Trash'
+    --exclude='./var/lib/apt/lists'
+  )
 
   if [ -d "$PERSIST_DIR" ] && [ "$(stat -c %d /)" != "$(stat -c %d "$PERSIST_DIR")" ]; then
     echo "$LOG_TAG Syncing /etc and archiving ${PERSIST_DIR} -> '${REMOTE_ARCHIVE}'..."
     sync_etc_to_persist
+    printf '%s\n' "v2-full" > "${PERSIST_DIR}/.backup_format"
     set +e
     tar --warning=no-file-changed --ignore-failed-read \
-      --exclude='./etc/resolv.conf' \
-      --exclude='./etc/hostname' \
-      --exclude='./etc/hosts' \
-      --exclude='./root/.cache' \
-      --exclude='./root/.npm' \
-      --exclude='./root/.local/share/Trash' \
-      --exclude='./var/lib/apt/lists' \
+      "${excludes[@]}" \
       -I 'zstd -T2 -3' -cf "$tmp" -C "$PERSIST_DIR" .
     tar_rc=$?
     set -e
   else
-    echo "$LOG_TAG Archiving system directories -> '${REMOTE_ARCHIVE}'..."
+    echo "$LOG_TAG Archiving full system state -> '${REMOTE_ARCHIVE}'..."
     mkdir -p "$META_DIR" /var/lib/tailscale
     if [ ! -f "${META_DIR}/.image_version" ]; then
       cp -a /system-init/.image_version "${META_DIR}/.image_version" 2>/dev/null || echo "v5.0.1-kali" > "${META_DIR}/.image_version"
     fi
+    printf '%s\n' "v2-full" > "${META_DIR}/.backup_format"
+    local paths=()
+    local d
+    for d in usr root home opt etc srv boot media mnt var/lib var/log var/spool var/local var/opt var/mail; do
+      if [ -e "/$d" ]; then
+        paths+=("./$d")
+      fi
+    done
     set +e
     tar --warning=no-file-changed --ignore-failed-read \
+      "${excludes[@]}" \
       -I 'zstd -T2 -3' -cf "$tmp" \
-      --exclude='./etc/resolv.conf' \
-      --exclude='./etc/hostname' \
-      --exclude='./etc/hosts' \
-      --exclude='./root/.cache' \
-      --exclude='./root/.npm' \
-      --exclude='./root/.local/share/Trash' \
-      --exclude='./var/lib/apt/lists' \
-      -C "$META_DIR" ./.image_version \
-      -C / \
-      ./usr ./root ./home ./opt ./var/lib/apt ./var/lib/dpkg ./var/lib/tailscale ./etc
+      -C "$META_DIR" ./.image_version ./.backup_format \
+      -C / "${paths[@]}"
     tar_rc=$?
     set -e
   fi

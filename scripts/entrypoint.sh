@@ -18,7 +18,7 @@ TELEGRAM_SESSION='${TELEGRAM_SESSION:-}'
 TELEGRAM_CHAT='${TELEGRAM_CHAT:-me}'
 TELEGRAM_TEST_DIR='${TELEGRAM_TEST_DIR:-}'
 BACKUP_NAME='${BACKUP_NAME:-default}'
-BACKUP_INTERVAL='${BACKUP_INTERVAL:-10800}'
+BACKUP_INTERVAL='${BACKUP_INTERVAL:-43200}'
 BACKUP_KEEP='${BACKUP_KEEP:-1}'
 BACKUP_PART_BYTES='${BACKUP_PART_BYTES:-}'
 EOF
@@ -104,14 +104,36 @@ mkdir -p /run/base-etc
 cp -a /etc/passwd /run/base-etc/passwd
 cp -a /etc/group /run/base-etc/group
 
-PERSIST_DIRS=(
-  "/root"
-  "/home"
-  "/opt"
-  "/var/lib/apt"
-  "/var/lib/dpkg"
-  "/var/lib/tailscale"
-)
+if [ -f /persist/.backup_format ] && [ "$(cat /persist/.backup_format 2>/dev/null)" = "v2-full" ]; then
+  # Full-system snapshot v2: all persistent system state (whole /var/lib,
+  # service logs/spools, /srv, /boot, ...). /var/cache, /var/tmp, /run, /tmp,
+  # /system-init and pseudo filesystems stay out of the archive by design.
+  PERSIST_DIRS=(
+    "/root"
+    "/home"
+    "/opt"
+    "/var/lib"
+    "/var/log"
+    "/var/spool"
+    "/var/local"
+    "/var/opt"
+    "/var/mail"
+    "/srv"
+    "/boot"
+    "/media"
+    "/mnt"
+  )
+else
+  # Backward-compatible layout for pre-v2 archives (only selected /var/lib subdirs).
+  PERSIST_DIRS=(
+    "/root"
+    "/home"
+    "/opt"
+    "/var/lib/apt"
+    "/var/lib/dpkg"
+    "/var/lib/tailscale"
+  )
+fi
 
 if [ "$SAME_FS" = "true" ]; then
   if [ -d /persist/usr ]; then
@@ -144,7 +166,7 @@ if [ "$SAME_FS" = "true" ]; then
   fi
 
   echo "$IMAGE_VER" > /run/persist-meta/.image_version
-  rm -rf /persist/var /persist/.image_version 2>/dev/null || true
+  rm -rf /persist/var /persist/.image_version /persist/.backup_format 2>/dev/null || true
 else
   if [ ! -e /persist/usr ]; then
     cp -a /usr /persist/usr
@@ -186,6 +208,7 @@ else
   fi
 
   cp -a /persist/.image_version /run/persist-meta/.image_version 2>/dev/null || echo "$IMAGE_VER" > /run/persist-meta/.image_version
+  rm -f /persist/.backup_format 2>/dev/null || true
 fi
 
 # Reconcile any new system groups/users from base image missing in restored /etc
