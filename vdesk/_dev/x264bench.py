@@ -54,7 +54,14 @@ class Nal(c.Structure):
                 ("p_payload", c.POINTER(c.c_uint8)), ("i_padding", c.c_int)]
 
 
-open_name = next(n for n in dir(lib) if n.startswith("x264_encoder_open_"))
+open_name = None
+for build in range(170, 140, -1):
+    cand = f"x264_encoder_open_{build}"
+    if hasattr(lib, cand):
+        open_name = cand
+        break
+if open_name is None:
+    raise SystemExit("no x264_encoder_open_* symbol found")
 lib.x264_param_default_preset.argtypes = [c.c_void_p, c.c_char_p, c.c_char_p]
 lib.x264_param_default_preset.restype = c.c_int
 lib.x264_param_parse.argtypes = [c.c_void_p, c.c_char_p, c.c_char_p]
