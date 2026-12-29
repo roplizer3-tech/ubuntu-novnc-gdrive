@@ -18,7 +18,7 @@ COPY isolation/libcgroup_proc.c /build/libcgroup_proc.c
 RUN gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /build/libcgroup_proc.c -ldl
 
 # vdesk-agent: in-house low-latency desktop server (XShm/XDamage capture ->
-# x264 baseline AVCC -> WebSocket, XTest input). No VNC components involved.
+# x264 Main AVCC -> WebSocket, XTest input). No VNC components involved.
 COPY vdesk/src /build/vdesk-src
 RUN gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /build/vdesk-src/vdesk-agent.c \
       -lx264 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"' \

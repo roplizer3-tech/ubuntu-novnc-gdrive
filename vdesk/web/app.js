@@ -21,7 +21,6 @@
     PING: 0x14,
   };
   const FLAG_KEY = 0x01;
-  const FLAG_CLEANUP = 0x02;
   const CURSOR_HAS_IMAGE = 0x01;
   const INPUT_MOVE = 1;
   const INPUT_BUTTON = 2;
@@ -84,6 +83,8 @@
     firstFrameTimer: 0,
 
     screenCtx: null,
+    pendingFrame: null,
+    frameRaf: 0,
     cursorCtx: null,
     cursorImg: null,
     cursor: { x: 640, y: 360, hx: 0, hy: 0, w: 0, h: 0, visible: false, hasImage: false },
@@ -362,7 +363,21 @@
 
   /* ---------------- decoder ---------------- */
 
+  function cancelPendingFrame() {
+    if (state.frameRaf) {
+      cancelAnimationFrame(state.frameRaf);
+      state.frameRaf = 0;
+    }
+    if (state.pendingFrame) {
+      try {
+        state.pendingFrame.close();
+      } catch (e) { /* ignore */ }
+      state.pendingFrame = null;
+    }
+  }
+
   function teardownDecoder() {
+    cancelPendingFrame();
     const dec = state.decoder;
     state.decoder = null;
     if (dec) {
@@ -426,14 +441,20 @@
     maybeRequestKeyframe();
   }
 
-  function onVideoFrame(frame) {
+  function presentPendingFrame() {
+    state.frameRaf = 0;
+    const frame = state.pendingFrame;
+    state.pendingFrame = null;
+    if (!frame) return;
     const ctx = state.screenCtx;
     if (ctx) {
       try {
         ctx.drawImage(frame, 0, 0, els.screen.width, els.screen.height);
       } catch (e) { /* ignore */ }
     }
-    frame.close();
+    try {
+      frame.close();
+    } catch (e) { /* ignore */ }
     state.frameCount++;
     state.framesTotal++;
     if (!state.firstFrame) {
@@ -442,6 +463,18 @@
       state.firstFrameTimer = 0;
       hideVeil();
     }
+  }
+
+  function onVideoFrame(frame) {
+    // Coalesce decoded frames onto the display refresh: if compositing is busy,
+    // drop superseded frames and present only the newest one (keeps latency low).
+    if (state.pendingFrame) {
+      try {
+        state.pendingFrame.close();
+      } catch (e) { /* ignore */ }
+    }
+    state.pendingFrame = frame;
+    if (!state.frameRaf) state.frameRaf = requestAnimationFrame(presentPendingFrame);
   }
 
   function armFirstFrameWatchdog() {

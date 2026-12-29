@@ -18,7 +18,7 @@ Full **Kali Linux Rolling** cloud desktop for CranL apps, with the official **Ka
 ```
 Browser (WebCodecs H.264) ── WSS /desk/ws ── Nginx (auth_request) ── 127.0.0.1:6090 vdesk-agent
      │  canvas + native cursor overlay                                       │  XShm capture + XDamage
-     │  pointer / wheel / keyboard → INPUT frames                            │  BGRX → I420 → x264 (baseline, AVCC)
+     │  pointer / wheel / keyboard → INPUT frames                            │  BGRX → I420 → x264 (Main, AVCC)
      └─ /desk/ static client (index.html, app.js, style.css)                 │  XTest input injection; XFixes cursor
                                                                              ▼
                                                                Xvfb :1 (VNC_RESOLUTION, DAMAGE/SHM/XFIXES/XTEST)
@@ -33,7 +33,7 @@ Browser (WebCodecs H.264) ── WSS /desk/ws ── Nginx (auth_request) ──
 |---|---|---|
 | `0x01 WELCOME` | S→C | JSON `{"proto":1,"server":"vdesk","version":"6.0.0","session":"…","width":1280,"height":720,"fps":30}` |
 | `0x02 CONFIG` | S→C | `[u16 w][u16 h][u8 fps][u8 codec=1(avc1)][u16 avcC_len][avcC description]` |
-| `0x03 VIDEO` | S→C | raw AVCC (4-byte length-prefixed NAL units); flags `0x01 KEY`, `0x02 CLEANUP` (idle keyframe) |
+| `0x03 VIDEO` | S→C | raw AVCC (4-byte length-prefixed NAL units); flags `0x01 KEY` |
 | `0x04 PONG` | S→C | echo of the 8-byte PING payload |
 | `0x05 ERROR` | S→C | JSON `{"code":"…","message":"…"}` |
 | `0x06 CURSOR` | S→C | `[u16 x][u16 y][u16 hot_x][u16 hot_y][u16 w][u16 h]` + optional premultiplied ARGB pixels; flag `0x01 HAS_IMAGE` |
@@ -43,7 +43,7 @@ Browser (WebCodecs H.264) ── WSS /desk/ws ── Nginx (auth_request) ──
 | `0x13 SET_QUALITY` | C→S | `[u8 crf]` (reserved) |
 | `0x14 PING` | C→S | opaque 8 bytes → PONG |
 
-**Agent behaviour:** single-threaded `poll()` loop with up to 12 WebSocket clients (broadcast video, per-client keyframe resync when a slow client falls behind `HIGH_WATER`, hard drop at 4 MiB); encoding only happens on XDamage events, capped at `VNC_FPS`; after `VDESK_IDLE_MS` (350 ms) of no changes it sends a fresh **cleanup keyframe** and then encodes nothing at all. x264 runs Constrained Baseline (profile `42c01f` at 720p), `bframes=0`, `superfast` preset default, CRF 22, VBV cap 6000 kbps, sliced threads = 2. Encoder tuning env vars: `VDESK_PRESET`, `VDESK_CRF`, `VDESK_MAXRATE_KBPS`, `VDESK_THREADS`, `VDESK_IDLE_MS`, `VDESK_KEYINT`.
+**Agent behaviour:** single-threaded `poll()` loop with up to 12 WebSocket clients (broadcast video, per-client keyframe resync when a slow client falls behind `HIGH_WATER`, hard drop at 4 MiB); encoding only happens on XDamage events, capped at `VNC_FPS`, and nothing is encoded while the screen is static. The loop drains Xlib-buffered events before `poll()` so fresh damage never sleeps through its frame slot. x264 runs the `ultrafast` preset with the **Main profile** (`avc1.4d401f` at 720p) plus CABAC and deblocking re-enabled, `zerolatency`, `bframes=0`, single thread (no sliced threads), CRF 22, VBV cap 6000 kbps, and no periodic IDR (`VDESK_KEYINT=0` → infinite keyint): keyframes are produced on demand only (first frame, new client, `KEYFRAME_REQ`, decoder recovery). BGRX→I420 uses an SSE2 path (BT.601 limited range, scalar tail). The browser client coalesces decoded frames onto `requestAnimationFrame`, keeping only the newest. Encoder tuning env vars: `VDESK_PRESET`, `VDESK_CRF`, `VDESK_MAXRATE_KBPS`, `VDESK_THREADS`, `VDESK_KEYINT` (0 = on-demand IDR only).
 
 **Nginx routes:** `/` → `/desk/`, `= /desk/ws` → `127.0.0.1:6090/ws` (WebSocket upgrade, buffering off, 86400 s timeouts, cookie auth), `/desk/` → static alias `/system-init/vdesk/web/`, legacy `/vnc.html`, `/_kasm/`, `/websockify`, `/_novnc/` → 302 `/desk/`, `/_proxy/` → port gateway (unchanged).
 

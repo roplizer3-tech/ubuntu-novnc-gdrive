@@ -11,7 +11,7 @@
  * Server -> client types:
  *   0x01 WELCOME   JSON  {"proto":1,"server":"vdesk",...}
  *   0x02 CONFIG    [u16 w][u16 h][u8 fps][u8 codec=1][u16 desc_len][avcC...]
- *   0x03 VIDEO     raw AVCC (4-byte length prefixed NAL units); flags: 1=KEY (2=CLEANUP reserved)
+ *   0x03 VIDEO     raw AVCC (4-byte length prefixed NAL units); flags: 1=KEY
  *   0x04 PONG      echo of the 8-byte PING payload
  *   0x05 ERROR     JSON {"code":"...","message":"..."}
  *   0x06 CURSOR    [u16 x][u16 y][u16 hot_x][u16 hot_y][u16 w][u16 h] + optional
@@ -95,7 +95,6 @@ enum {
 
 #define VDS_HDR_SIZE 12
 #define VDS_FLAG_KEY 0x01
-#define VDS_FLAG_CLEANUP 0x02
 #define VDS_CURSOR_HAS_IMAGE 0x01
 #define VDS_CODEC_AVC1 1
 
