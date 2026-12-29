@@ -2268,6 +2268,12 @@ int main(int argc, char **argv)
                 client_close(c, "http timeout");
         }
 
+        /* Xlib may have buffered X events while we were encoding (XShmGetImage)
+         * or querying the pointer; poll() on the X fd would sleep through them
+         * until the idle timeout.  Drain them here so fresh damage shortens the
+         * poll timeout to the next frame slot. */
+        x_handle_events(a);
+
         int nfds = 0;
         pfds[nfds].fd = g_listen_fd;
         pfds[nfds].events = POLLIN;
