@@ -287,7 +287,7 @@ jobs:
           echo "$PROBE_OUT" | grep -q '"ws_pong": true'
           echo "$PROBE_OUT" | grep -q '"unauth_ws_blocked": true'
           echo "$PROBE_OUT" | grep -q '"cross_origin_ws_blocked": true'
-          echo "$PROBE_OUT" | grep -q '"codec": "avc1.42'
+          echo "$PROBE_OUT" | grep -q '"codec": "avc1.4d'
           docker exec ci-test bash -c '
             set -e
             for i in $(seq 1 45); do
@@ -611,7 +611,7 @@ jobs:
           echo "$RESTORED_PROBE" | grep -q '"ok": true'
           echo "$RESTORED_PROBE" | grep -q '"ws_upgrade": 101'
           echo "$RESTORED_PROBE" | grep -q '"ws_video_keyframe": true'
-          echo "$RESTORED_PROBE" | grep -q '"codec": "avc1.42'
+          echo "$RESTORED_PROBE" | grep -q '"codec": "avc1.4d'
 
           echo "Checking system accounts and dpkg health after restore..."
           docker exec ci-test-restore bash -c '
