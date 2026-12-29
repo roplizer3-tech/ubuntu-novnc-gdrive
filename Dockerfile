@@ -22,7 +22,7 @@ RUN gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /build/libcgroup_pro
 COPY vdesk/src /build/vdesk-src
 RUN gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /build/vdesk-src/vdesk-agent.c \
       -lx264 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"' \
-    && file /build/vdesk-agent
+    && ls -l /build/vdesk-agent
 
 # Latest Kali Linux Rolling with the official Kali XFCE desktop and
 # kali-linux-default toolset (+ in-house vdesk web desktop, Node.js LTS, Tailscale).
