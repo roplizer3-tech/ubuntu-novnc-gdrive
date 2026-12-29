@@ -1,7 +1,19 @@
 # ubuntu-novnc-gdrive — Development Roadmap (v4.x)
 
-Baseline release: **v5.0.1-kali** (December 2026)
+Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
+
+## 0. v6.0.0-vdesk — In-house vdesk H.264 web desktop replaces KasmVNC (delivered, Phase 1)
+
+- **KasmVNC, TigerVNC and noVNC removed.** New `vdesk` stack: `Xvfb :1` runs the original Kali XFCE session; `vdesk-agent` (C, `/system-init/bin/vdesk-agent`, built in the Docker builder stage against x264 + X11 libs) captures via **XShm + XDamage**, converts BGRX→I420, encodes **H.264 Constrained Baseline** with x264 (`zerolatency`, bframes=0, CRF 22, VBV 6000 kbps, sliced threads=2, AVCC NAL units), and serves protocol **VDS1** over a loopback-only WebSocket (`127.0.0.1:6090/ws`). No work is done while the screen is static; a cleanup IDR is sent after ~350 ms idle.
+- **Browser client** (`/system-init/vdesk/web`, served at `/desk/`): dependency-free `app.js` decodes with **WebCodecs `VideoDecoder`** onto a canvas, draws the real X cursor from XFixes natively, scales to fit any viewport, reports fps/kbps/RTT/resolution, supports fullscreen (F11) and automatic reconnect (+ auth-expiry redirect to `/login`). Decoder errors/decode-queue overload trigger a decoder reset + `KEYFRAME_REQ`.
+- **Input:** pointer/wheel/buttons and keyboard as X11 keysyms (from the browser layout) injected via **XTest**; shift-level aware, Unicode/Arabic characters via spare-keycode remap, key/button release on blur and disconnect.
+- **Gateway:** Nginx serves `/desk/` (cookie `auth_request`) and proxies `/desk/ws` (WS upgrade, buffering off, 86400 s timeouts); `/` → `/desk/`; legacy `/_kasm/`, `/_novnc/`, `/vnc.html`, `/websockify` → 302 `/desk/`. No KasmVNC BasicAuth include/secret any more.
+- **Snapshot upgrade:** `fix-desktop-runtime.sh` runs `ldconfig`, removes stale `kasmvnc`/`xvnc`/`novnc` units, `/run/secrets/kasmpasswd`, `/etc/nginx/conf.d/kasm_auth.inc` and `/usr/share/kasmvnc`; `xstartup` UI stamp bumped to `v6.0.0-vdesk` and wallpaper covers Xvfb's `monitorscreen` output.
+- **CI:** `vdesk-check.yml` compiles the agent and runs a real Xvfb protocol smoke test on `vdesk-dev` pushes; `docker-publish.yml` gains Buildx GHA caching, `vdesk` process/health/loopback checks, a rewritten `desktop-probe.py` (login, assets, `/desk/ws` 101, WELCOME/CONFIG/IDR/PONG, unauth + cross-origin rejection) before/after restore and after legacy migration.
+- **Next (Phase 2/3):** text clipboard bridge, Opus audio, file transfer, adaptive bitrate/quality, dynamic resolution, JPEG fallback.
+
+Baseline release: **v5.0.1-kali** (December 2026).
 
 ## 0. v5.0.0-kali — Kali Linux Rolling + original XFCE (delivered)
 
