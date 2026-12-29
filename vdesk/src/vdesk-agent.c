@@ -495,7 +495,11 @@ typedef struct {
     /* main loop state */
     bool dirty;
     bool video_mode;      /* H.264 streaming active (hysteresis vs patch mode) */
+    bool video_force_idr; /* next video frame must be IDR (patch-fallback) */
     double last_video_at; /* monotonic seconds of last real video frame */
+    int small_streak;     /* consecutive small-damage slots while in video mode */
+    double patch_retry_at;  /* backoff before retrying a failed patch */
+    double patch_fail_hold; /* current backoff seconds */
     double next_frame_at; /* monotonic seconds */
     bool pending_real;    /* last real capture is still inside x264 (frame threads) */
     int frame_delay;      /* x264 frame-thread delay (1 with threads=2) */
@@ -2428,44 +2432,85 @@ int main(int argc, char **argv)
             bool small_damage = has_bbox && a->dmg_area > 0 && a->dmg_area <= PATCH_MAX_PIXELS &&
                                 bbox_px <= PATCH_MAX_PIXELS;
 
-            /* Leave video mode after a short quiet interval so small UI updates
-             * go through the zero-encoder patch fast path again. */
-            if (a->video_mode && !a->pending_real && !any_need_key &&
-                (loop_t - a->last_video_at) >= VIDEO_HOLD_S) {
-                a->video_mode = false;
+            const bool slot_due = (loop_t >= a->next_frame_at);
+            bool stale_video = (loop_t - a->last_video_at) >= VIDEO_HOLD_S;
+            bool patch_allowed = small_damage && !any_need_key && loop_t >= a->patch_retry_at;
+
+            if (a->dirty && slot_due) {
+                if (small_damage)
+                    a->small_streak++;
+                else
+                    a->small_streak = 0;
+                /* Leave video mode for small updates when they persist for two
+                 * damage frames or arrive after a quiet gap.  If a real frame is
+                 * still buffered inside x264, drain and emit it before applying
+                 * the first patch so a stale video frame can never overwrite it. */
+                if (a->video_mode && patch_allowed && (a->small_streak >= 2 || stale_video)) {
+                    if (a->pending_real && a->frame_delay > 0) {
+                        double t0 = mono_sec();
+                        bool is_key = false;
+                        const uint8_t *data = NULL;
+                        size_t len = 0;
+                        int r = submit_picture(a, X264_TYPE_AUTO, &is_key, &data, &len);
+                        a->pending_real = false;
+                        a->last_video_at = loop_t;
+                        if (r == 1)
+                            emit_video(a, is_key, data, len, (mono_sec() - t0) * 1000.0);
+                        else if (r < 0)
+                            a->retry_after_ms = now + 200;
+                    }
+                    a->video_mode = false;
+                }
             }
 
             bool handled = false;
             /* 1) Hybrid Smart patch fast path: small damage, no keyframe needed,
              *    not inside an active H.264 motion burst. */
-            if (a->dirty && !a->video_mode && !any_need_key && small_damage && loop_t >= a->next_frame_at) {
+            if (a->dirty && !a->video_mode && patch_allowed && slot_due) {
                 bool lz4 = false;
                 size_t plen = 0;
                 if (capture_patch(a, &lz4, &plen)) {
                     broadcast_patch(a, lz4, a->patch_wire, plen);
                     reset_damage(a);
+                    a->small_streak = 0;
+                    a->patch_fail_hold = 0.0;
+                    a->patch_retry_at = 0.0;
                     a->next_frame_at = loop_t + period;
                     handled = true;
+                } else {
+                    /* Too large/incompressible for a patch: use the video path,
+                     * forcing a fresh IDR and backing off patch retries. */
+                    a->patch_fail_hold = a->patch_fail_hold > 0.0
+                                             ? (a->patch_fail_hold * 2.0 > 5.0 ? 5.0 : a->patch_fail_hold * 2.0)
+                                             : 1.0;
+                    a->patch_retry_at = loop_t + a->patch_fail_hold;
+                    a->small_streak = 0;
+                    a->video_mode = true;
+                    a->video_force_idr = true;
                 }
-                /* else: too large/incompressible -> fall through to video mode */
             }
 
             /* 2) H.264 video path (large motion, new/recovering clients, drain). */
             if (!handled) {
                 bool do_encode = false, force_idr = false;
                 if (a->dirty) {
-                    if (loop_t >= a->next_frame_at) {
+                    if (slot_due) {
                         do_encode = true;
-                        bool entering = !a->video_mode;
+                        bool entering = !a->video_mode || (loop_t - a->last_video_at) >= VIDEO_HOLD_S ||
+                                        a->video_force_idr;
                         if (entering)
                             a->video_mode = true;
                         force_idr = any_need_key || a->pts == 0 || entering;
+                        if (!small_damage) {
+                            a->patch_fail_hold = 0.0;
+                            a->patch_retry_at = 0.0;
+                        }
                     }
                 } else if (any_need_key) {
                     do_encode = true;
                     force_idr = true;
                     a->video_mode = true;
-                } else if (a->pending_real && a->frame_delay > 0 && loop_t >= a->next_frame_at) {
+                } else if (a->pending_real && a->frame_delay > 0 && slot_due) {
                     /* Motion stopped: submit a duplicate P-frame to pull the last
                      * real frame out of the frame-thread pipeline and display it. */
                     double t0 = mono_sec();
@@ -2519,6 +2564,7 @@ int main(int argc, char **argv)
                                     emit_video(a, is_key, data, len, (mono_sec() - t0) * 1000.0);
                                 a->pending_real = false;
                             }
+                            a->video_force_idr = false;
                             reset_damage(a);
                             a->last_video_at = loop_t;
                             a->next_frame_at = loop_t + period;
