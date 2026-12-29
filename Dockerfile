@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     libc6-dev \
     libx264-dev \
+    liblz4-dev \
     libx11-dev \
     libxext-dev \
     libxdamage-dev \
@@ -21,7 +22,7 @@ RUN gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /build/libcgroup_pro
 # x264 Baseline 60fps AVCC -> WebSocket, XTest input). No VNC components involved.
 COPY vdesk/src /build/vdesk-src
 RUN gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /build/vdesk-src/vdesk-agent.c \
-      -lx264 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"' \
+      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"' \
     && ls -l /build/vdesk-agent
 
 # Latest Kali Linux Rolling with the official Kali XFCE desktop and

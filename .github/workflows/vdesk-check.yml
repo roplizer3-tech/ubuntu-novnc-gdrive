@@ -16,7 +16,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc libc6-dev libx264-dev libx11-dev libxext-dev libxdamage-dev \
+            gcc libc6-dev libx264-dev liblz4-dev libx11-dev libxext-dev libxdamage-dev \
             libxfixes-dev libxtst-dev xvfb x11-utils x11-xserver-utils xterm python3
 
       - name: Static checks (bash -n, py_compile, node --check)
@@ -36,7 +36,7 @@ jobs:
         run: |
           gcc --version | head -1
           gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /tmp/vdesk-agent vdesk/src/vdesk-agent.c \
-            -lx264 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"'
+            -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"'
           ls -la /tmp/vdesk-agent
 
       - name: Runtime smoke test under Xvfb

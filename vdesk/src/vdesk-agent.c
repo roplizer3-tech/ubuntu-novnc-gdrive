@@ -18,6 +18,9 @@
  *   0x06 CURSOR    [u16 x][u16 y][u16 hot_x][u16 hot_y][u16 w][u16 h] + optional
  *                  w*h little-endian CARD32 pixels (premultiplied ARGB, as from XFixes)
  *                  flags: 1=HAS_IMAGE
+ *   0x07 PATCH     [u16 x][u16 y][u16 w][u16 h][u32 raw_len] + w*h RGBA pixels
+ *                  (raw, or LZ4 block when flags bit0 LZ4 is set); fast path for
+ *                  small XDamage updates without touching the H.264 encoder
  *
  * Client -> server types:
  *   0x10 HELLO     JSON {"proto":1,...}
@@ -62,6 +65,7 @@
 #include <X11/extensions/Xfixes.h>
 #include <X11/extensions/XTest.h>
 #include <x264.h>
+#include <lz4.h>
 
 #ifdef __SSE2__
 #include <emmintrin.h>
@@ -86,6 +90,7 @@ enum {
     VDS_PONG = 0x04,
     VDS_ERROR = 0x05,
     VDS_CURSOR = 0x06,
+    VDS_PATCH = 0x07,
 
     VDS_HELLO = 0x10,
     VDS_INPUT = 0x11,
@@ -97,7 +102,14 @@ enum {
 #define VDS_HDR_SIZE 12
 #define VDS_FLAG_KEY 0x01
 #define VDS_CURSOR_HAS_IMAGE 0x01
+#define VDS_PATCH_LZ4 0x01
 #define VDS_CODEC_AVC1 1
+
+/* Hybrid Smart: small damage bounding boxes are sent as RGBA patches (no x264);
+ * larger changes and keyframe requests use the 60fps H.264 video path. */
+#define PATCH_MAX_PIXELS (24 * 1024)
+#define PATCH_MAX_WIRE (32 * 1024)
+#define VIDEO_HOLD_S 0.20
 
 #define INPUT_MOVE 1
 #define INPUT_BUTTON 2
@@ -428,6 +440,9 @@ typedef struct {
     Damage damage;
     bool have_damage;
     int damage_ev_base;
+    bool dmg_valid;
+    int dmg_x0, dmg_y0, dmg_x1, dmg_y1;
+    uint64_t dmg_area;
 
     /* cursor */
     bool have_fixes;
@@ -469,15 +484,27 @@ typedef struct {
     uint8_t avcc[640];
     size_t avcc_len;
 
+    /* hybrid patch fast path buffers */
+    uint8_t *patch_rgba;
+    size_t patch_rgba_cap;
+    uint8_t *patch_comp;
+    size_t patch_comp_cap;
+    uint8_t *patch_wire;
+    size_t patch_wire_cap;
+
     /* main loop state */
     bool dirty;
+    bool video_mode;      /* H.264 streaming active (hysteresis vs patch mode) */
+    double last_video_at; /* monotonic seconds of last real video frame */
     double next_frame_at; /* monotonic seconds */
     bool pending_real;    /* last real capture is still inside x264 (frame threads) */
     int frame_delay;      /* x264 frame-thread delay (1 with threads=2) */
     int64_t retry_after_ms;
     uint32_t video_seq;
+    uint32_t patch_seq;
     uint64_t total_frames;
     uint64_t total_keys;
+    uint64_t total_patches;
 
     /* stats window */
     int64_t stat_start_ms;
@@ -489,6 +516,9 @@ typedef struct {
     double stat_cap_s;
     double stat_cvt_s;
     double stat_x264_s;
+    uint64_t stat_patches;
+    uint64_t stat_patch_bytes;
+    double stat_patch_s;
 } agent_t;
 
 static agent_t g_agent;
@@ -709,9 +739,11 @@ static void send_health(client_t *c)
     snprintf(body, sizeof body,
              "{\"ok\":true,\"service\":\"vdesk-agent\",\"version\":\"%s\",\"width\":%d,\"height\":%d,"
              "\"fps\":%d,\"preset\":\"%s\",\"crf\":%d,\"clients\":%d,\"frames\":%llu,\"keyframes\":%llu,"
-             "\"video_seq\":%u,\"shm\":%s,\"damage\":%s,\"cursor\":%s,\"uptime_s\":%lld}",
+             "\"patches\":%llu,\"video_mode\":%s,\"video_seq\":%u,\"shm\":%s,\"damage\":%s,\"cursor\":%s,"
+             "\"uptime_s\":%lld}",
              VDESK_VERSION, a->width, a->height, a->cfg.fps, a->cfg.preset, a->cfg.crf, nclients,
-             (unsigned long long)a->total_frames, (unsigned long long)a->total_keys, a->video_seq,
+             (unsigned long long)a->total_frames, (unsigned long long)a->total_keys,
+             (unsigned long long)a->total_patches, a->video_mode ? "true" : "false", a->video_seq,
              a->use_shm ? "true" : "false", a->have_damage ? "true" : "false",
              a->have_fixes ? "true" : "false", (long long)((now_ms() - g_start_ms) / 1000));
     http_respond(c, 200, "OK", "application/json", NULL, body, strlen(body));
@@ -1194,7 +1226,7 @@ static bool x_init(agent_t *a, const char *display_name)
 
     int err_base = 0;
     if (XDamageQueryExtension(a->dpy, &a->damage_ev_base, &err_base)) {
-        a->damage = XDamageCreate(a->dpy, a->root, XDamageReportNonEmpty);
+        a->damage = XDamageCreate(a->dpy, a->root, XDamageReportRawRectangles);
         a->have_damage = (a->damage != None);
     }
     if (!a->have_damage)
@@ -1241,13 +1273,44 @@ static void kmap_load(agent_t *a);
 
 static void x_handle_events(agent_t *a)
 {
+    bool saw_damage = false;
     while (XPending(a->dpy) > 0) {
         XEvent ev;
         XNextEvent(a->dpy, &ev);
         if (a->have_damage && ev.type == a->damage_ev_base + XDamageNotify) {
             XDamageNotifyEvent *de = (XDamageNotifyEvent *)&ev;
-            XDamageSubtract(a->dpy, de->damage, None, None);
-            a->dirty = true;
+            int dx = de->area.x, dy = de->area.y;
+            int dw = de->area.width, dh = de->area.height;
+            if (dw > 0 && dh > 0) {
+                int x0 = dx < 0 ? 0 : dx;
+                int y0 = dy < 0 ? 0 : dy;
+                int x1 = dx + dw > a->width ? a->width : dx + dw;
+                int y1 = dy + dh > a->height ? a->height : dy + dh;
+                if (x1 > x0 && y1 > y0) {
+                    if (!a->dmg_valid) {
+                        a->dmg_valid = true;
+                        a->dmg_x0 = x0;
+                        a->dmg_y0 = y0;
+                        a->dmg_x1 = x1;
+                        a->dmg_y1 = y1;
+                    } else {
+                        if (x0 < a->dmg_x0)
+                            a->dmg_x0 = x0;
+                        if (y0 < a->dmg_y0)
+                            a->dmg_y0 = y0;
+                        if (x1 > a->dmg_x1)
+                            a->dmg_x1 = x1;
+                        if (y1 > a->dmg_y1)
+                            a->dmg_y1 = y1;
+                    }
+                    uint64_t px = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
+                    a->dmg_area += px;
+                    if (a->dmg_area > (uint64_t)a->width * (uint64_t)a->height * 4)
+                        a->dmg_area = (uint64_t)a->width * (uint64_t)a->height * 4;
+                    a->dirty = true;
+                }
+            }
+            saw_damage = true;
         } else if (a->have_fixes && ev.type == a->fixes_ev_base + XFixesCursorNotify) {
             a->cursor_dirty = true;
         } else if (ev.type == MappingNotify) {
@@ -1261,6 +1324,9 @@ static void x_handle_events(agent_t *a)
             kmap_load(a);
         }
     }
+    /* RawRectangles: one Subtract after draining every queued rectangle. */
+    if (saw_damage)
+        XDamageSubtract(a->dpy, a->damage, None, None);
 }
 
 /* ---------------- keyboard mapping + XTest input ---------------- */
@@ -1960,6 +2026,121 @@ static int submit_picture(agent_t *a, int type, bool *out_key, const uint8_t **o
     return 1;
 }
 
+static void reset_damage(agent_t *a)
+{
+    a->dirty = false;
+    a->dmg_valid = false;
+    a->dmg_area = 0;
+}
+
+static bool ensure_buf(uint8_t **buf, size_t *cap, size_t need)
+{
+    if (*cap >= need)
+        return true;
+    uint8_t *nb = realloc(*buf, need);
+    if (!nb)
+        return false;
+    *buf = nb;
+    *cap = need;
+    return true;
+}
+
+/* Build a PATCH payload for the accumulated damage bounding box.  Returns
+ * false when the box is too large or incompressible; the caller then uses the
+ * H.264 video path instead. */
+static bool capture_patch(agent_t *a, bool *out_lz4, size_t *out_len)
+{
+    if (!a->have_damage || !a->dmg_valid)
+        return false;
+    int x = a->dmg_x0, y = a->dmg_y0;
+    int w = a->dmg_x1 - x, h = a->dmg_y1 - y;
+    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > a->width || y + h > a->height)
+        return false;
+    if ((uint64_t)w * (uint64_t)h > PATCH_MAX_PIXELS)
+        return false;
+    double t0 = mono_sec();
+    XImage *im = XGetImage(a->dpy, a->root, x, y, (unsigned int)w, (unsigned int)h, AllPlanes, ZPixmap);
+    if (!im)
+        return false;
+    size_t raw_len = (size_t)w * (size_t)h * 4;
+    if (!ensure_buf(&a->patch_rgba, &a->patch_rgba_cap, raw_len)) {
+        XDestroyImage(im);
+        return false;
+    }
+    uint8_t *dst = a->patch_rgba;
+    for (int row = 0; row < h; row++) {
+        const uint8_t *sp = (const uint8_t *)im->data + (size_t)row * (size_t)im->bytes_per_line;
+        uint8_t *dp = dst + (size_t)row * (size_t)w * 4;
+        for (int col = 0; col < w; col++) {
+            uint32_t p = *(const uint32_t *)(sp + (size_t)col * 4);
+            dp[0] = (uint8_t)((p >> 16) & 0xff);
+            dp[1] = (uint8_t)((p >> 8) & 0xff);
+            dp[2] = (uint8_t)(p & 0xff);
+            dp[3] = 255;
+            dp += 4;
+        }
+    }
+    XDestroyImage(im);
+
+    int bound = LZ4_compressBound((int)raw_len);
+    if (!ensure_buf(&a->patch_comp, &a->patch_comp_cap, (size_t)bound))
+        return false;
+    int clen = LZ4_compress_default((const char *)dst, (char *)a->patch_comp, (int)raw_len, bound);
+    bool use_lz4 = false;
+    size_t data_len = 0;
+    const uint8_t *data = NULL;
+    if (clen > 0 && (size_t)clen < raw_len) {
+        use_lz4 = true;
+        data_len = (size_t)clen;
+        data = a->patch_comp;
+    } else {
+        data_len = raw_len;
+        data = dst;
+    }
+    if (data_len + 12 > PATCH_MAX_WIRE)
+        return false;
+    size_t total = 12 + data_len;
+    if (!ensure_buf(&a->patch_wire, &a->patch_wire_cap, total))
+        return false;
+    wr16(a->patch_wire + 0, (uint16_t)x);
+    wr16(a->patch_wire + 2, (uint16_t)y);
+    wr16(a->patch_wire + 4, (uint16_t)w);
+    wr16(a->patch_wire + 6, (uint16_t)h);
+    wr32(a->patch_wire + 8, (uint32_t)raw_len);
+    memcpy(a->patch_wire + 12, data, data_len);
+    *out_lz4 = use_lz4;
+    *out_len = total;
+    a->stat_patch_s += mono_sec() - t0;
+    return true;
+}
+
+static bool broadcast_patch(agent_t *a, bool lz4, const uint8_t *payload, size_t len)
+{
+    uint8_t flags = (uint8_t)(lz4 ? VDS_PATCH_LZ4 : 0);
+    uint32_t seq = ++a->patch_seq;
+    bool sent = false;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready)
+            continue;
+        if (c->need_keyframe)
+            continue;
+        if (buf_pending(&c->out) <= HIGH_WATER) {
+            ws_send_vds(c, VDS_PATCH, flags, seq, payload, len);
+            sent = true;
+        } else {
+            /* Dropping a patch would desync the canvas: resync with an IDR. */
+            c->need_keyframe = true;
+        }
+    }
+    if (sent) {
+        a->total_patches++;
+        a->stat_patches++;
+        a->stat_patch_bytes += len;
+    }
+    return sent;
+}
+
 static void broadcast_video(agent_t *a, bool is_key, const uint8_t *data, size_t len)
 {
     uint8_t flags = (uint8_t)(is_key ? VDS_FLAG_KEY : 0);
@@ -2021,6 +2202,11 @@ static void agent_cleanup(agent_t *a)
     }
     free(a->enc_out);
     a->enc_out = NULL;
+    free(a->patch_rgba);
+    free(a->patch_comp);
+    free(a->patch_wire);
+    a->patch_rgba = a->patch_comp = a->patch_wire = NULL;
+    a->patch_rgba_cap = a->patch_comp_cap = a->patch_wire_cap = 0;
     if (a->kmap) {
         XFree(a->kmap);
         a->kmap = NULL;
@@ -2235,72 +2421,115 @@ int main(int argc, char **argv)
 
         if (any_ready && now >= a->retry_after_ms) {
             const double period = 1.0 / (double)a->cfg.fps;
-            bool do_encode = false, force_idr = false;
-            if (a->dirty) {
-                if (loop_t >= a->next_frame_at) {
-                    do_encode = true;
-                    force_idr = any_need_key || a->pts == 0;
-                }
-            } else if (any_need_key) {
-                do_encode = true;
-                force_idr = true;
-            } else if (a->pending_real && a->frame_delay > 0 && loop_t >= a->next_frame_at) {
-                /* Motion stopped: submit a duplicate P-frame to pull the last
-                 * real frame out of the frame-thread pipeline and display it. */
-                double t0 = mono_sec();
-                bool is_key = false;
-                const uint8_t *data = NULL;
-                size_t len = 0;
-                int r = submit_picture(a, X264_TYPE_AUTO, &is_key, &data, &len);
-                a->pending_real = false;
-                a->next_frame_at = loop_t + period;
-                if (r == 1)
-                    emit_video(a, is_key, data, len, (mono_sec() - t0) * 1000.0);
-                else if (r < 0)
-                    a->retry_after_ms = now + 200;
+            bool has_bbox = a->have_damage && a->dmg_valid;
+            uint64_t bbox_px = 0;
+            if (has_bbox)
+                bbox_px = (uint64_t)(a->dmg_x1 - a->dmg_x0) * (uint64_t)(a->dmg_y1 - a->dmg_y0);
+            bool small_damage = has_bbox && a->dmg_area > 0 && a->dmg_area <= PATCH_MAX_PIXELS &&
+                                bbox_px <= PATCH_MAX_PIXELS;
+
+            /* Leave video mode after a short quiet interval so small UI updates
+             * go through the zero-encoder patch fast path again. */
+            if (a->video_mode && !a->pending_real && !any_need_key &&
+                (loop_t - a->last_video_at) >= VIDEO_HOLD_S) {
+                a->video_mode = false;
             }
-            if (do_encode) {
-                double t0 = mono_sec();
-                if (!capture_frame(a)) {
-                    a->retry_after_ms = now + 200;
-                } else {
+
+            bool handled = false;
+            /* 1) Hybrid Smart patch fast path: small damage, no keyframe needed,
+             *    not inside an active H.264 motion burst. */
+            if (a->dirty && !a->video_mode && !any_need_key && small_damage && loop_t >= a->next_frame_at) {
+                bool lz4 = false;
+                size_t plen = 0;
+                if (capture_patch(a, &lz4, &plen)) {
+                    broadcast_patch(a, lz4, a->patch_wire, plen);
+                    reset_damage(a);
+                    a->next_frame_at = loop_t + period;
+                    handled = true;
+                }
+                /* else: too large/incompressible -> fall through to video mode */
+            }
+
+            /* 2) H.264 video path (large motion, new/recovering clients, drain). */
+            if (!handled) {
+                bool do_encode = false, force_idr = false;
+                if (a->dirty) {
+                    if (loop_t >= a->next_frame_at) {
+                        do_encode = true;
+                        bool entering = !a->video_mode;
+                        if (entering)
+                            a->video_mode = true;
+                        force_idr = any_need_key || a->pts == 0 || entering;
+                    }
+                } else if (any_need_key) {
+                    do_encode = true;
+                    force_idr = true;
+                    a->video_mode = true;
+                } else if (a->pending_real && a->frame_delay > 0 && loop_t >= a->next_frame_at) {
+                    /* Motion stopped: submit a duplicate P-frame to pull the last
+                     * real frame out of the frame-thread pipeline and display it. */
+                    double t0 = mono_sec();
                     bool is_key = false;
                     const uint8_t *data = NULL;
                     size_t len = 0;
-                    int r = submit_picture(a, force_idr ? X264_TYPE_KEYFRAME : X264_TYPE_AUTO, &is_key,
-                                           &data, &len);
-                    if (r < 0) {
+                    int r = submit_picture(a, X264_TYPE_AUTO, &is_key, &data, &len);
+                    a->pending_real = false;
+                    a->next_frame_at = loop_t + period;
+                    a->last_video_at = loop_t;
+                    if (r == 1)
+                        emit_video(a, is_key, data, len, (mono_sec() - t0) * 1000.0);
+                    else if (r < 0)
+                        a->retry_after_ms = now + 200;
+                }
+                if (do_encode) {
+                    double t0 = mono_sec();
+                    if (!capture_frame(a)) {
                         a->retry_after_ms = now + 200;
                     } else {
-                        if (r == 1)
-                            emit_video(a, is_key, data, len, (mono_sec() - t0) * 1000.0);
-                        if (a->frame_delay > 0) {
-                            /* The submitted picture is now buffered inside x264. */
-                            a->pending_real = true;
-                            if (force_idr) {
-                                /* Pull the IDR out now with a duplicate P-frame so
-                                 * new/recovering clients get their keyframe without
-                                 * waiting for more screen motion. */
-                                bool k2 = false;
-                                const uint8_t *d2 = NULL;
-                                size_t l2 = 0;
-                                int r2 = submit_picture(a, X264_TYPE_AUTO, &k2, &d2, &l2);
+                        bool is_key = false;
+                        const uint8_t *data = NULL;
+                        size_t len = 0;
+                        int r = submit_picture(a, force_idr ? X264_TYPE_KEYFRAME : X264_TYPE_AUTO, &is_key,
+                                               &data, &len);
+                        if (r < 0) {
+                            a->retry_after_ms = now + 200;
+                        } else {
+                            if (a->frame_delay > 0) {
+                                if (force_idr) {
+                                    /* Discard any pre-IDR pending frame (the IDR resets
+                                     * every decoder) and pull the IDR out immediately
+                                     * with a duplicate P-frame so new/recovering clients
+                                     * get their keyframe without waiting for motion. */
+                                    bool k2 = false;
+                                    const uint8_t *d2 = NULL;
+                                    size_t l2 = 0;
+                                    int r2 = submit_picture(a, X264_TYPE_AUTO, &k2, &d2, &l2);
+                                    a->pending_real = false;
+                                    if (r2 == 1)
+                                        emit_video(a, k2, d2, l2, (mono_sec() - t0) * 1000.0);
+                                    else if (r2 < 0)
+                                        a->retry_after_ms = now + 200;
+                                } else {
+                                    if (r == 1)
+                                        emit_video(a, is_key, data, len, (mono_sec() - t0) * 1000.0);
+                                    a->pending_real = true;
+                                }
+                            } else {
+                                if (r == 1)
+                                    emit_video(a, is_key, data, len, (mono_sec() - t0) * 1000.0);
                                 a->pending_real = false;
-                                if (r2 == 1)
-                                    emit_video(a, k2, d2, l2, (mono_sec() - t0) * 1000.0);
-                                else if (r2 < 0)
-                                    a->retry_after_ms = now + 200;
                             }
+                            reset_damage(a);
+                            a->last_video_at = loop_t;
+                            a->next_frame_at = loop_t + period;
                         }
-                        a->dirty = false;
-                        a->next_frame_at = loop_t + period;
                     }
                 }
             }
         }
 
         if (now - a->stat_start_ms >= 10000) {
-            if (a->stat_frames > 0 && a->stat_caps > 0) {
+            if (a->stat_frames > 0 || a->stat_patches > 0) {
                 double el = (double)(now - a->stat_start_ms) / 1000.0;
                 int ready_n = 0;
                 size_t maxq = 0;
@@ -2313,14 +2542,22 @@ int main(int argc, char **argv)
                             maxq = q;
                     }
                 }
-                double caps = (double)a->stat_caps;
+                double caps = a->stat_caps ? (double)a->stat_caps : 1.0;
+                double enc_avg = a->stat_caps
+                                     ? (a->stat_cap_s + a->stat_cvt_s + a->stat_enc_s) * 1000.0 / caps
+                                     : 0.0;
+                double patch_avg = a->stat_patches
+                                       ? a->stat_patch_s * 1000.0 / (double)a->stat_patches
+                                       : 0.0;
                 logmsg("stats: %.1f fps, %.0f kbps, %llu frames (%llu IDR), enc avg %.1f ms "
-                       "(cap %.1f cvt %.1f x264 %.1f), clients %d, maxq %zu",
-                       (double)a->stat_frames / el, (double)a->stat_bytes * 8.0 / el / 1000.0,
-                       (unsigned long long)a->stat_frames, (unsigned long long)a->stat_keys,
-                       (a->stat_cap_s + a->stat_cvt_s + a->stat_enc_s) * 1000.0 / caps,
-                       a->stat_cap_s * 1000.0 / caps, a->stat_cvt_s * 1000.0 / caps,
-                       a->stat_enc_s * 1000.0 / caps, ready_n, maxq);
+                       "(cap %.1f cvt %.1f x264 %.1f), patches %llu (%.2f ms), clients %d, maxq %zu",
+                       (double)a->stat_frames / el,
+                       (double)(a->stat_bytes + a->stat_patch_bytes) * 8.0 / el / 1000.0,
+                       (unsigned long long)a->stat_frames, (unsigned long long)a->stat_keys, enc_avg,
+                       a->stat_caps ? a->stat_cap_s * 1000.0 / caps : 0.0,
+                       a->stat_caps ? a->stat_cvt_s * 1000.0 / caps : 0.0,
+                       a->stat_caps ? a->stat_enc_s * 1000.0 / caps : 0.0,
+                       (unsigned long long)a->stat_patches, patch_avg, ready_n, maxq);
             }
             a->stat_start_ms = now;
             a->stat_frames = 0;
@@ -2331,6 +2568,9 @@ int main(int argc, char **argv)
             a->stat_cap_s = 0.0;
             a->stat_cvt_s = 0.0;
             a->stat_x264_s = 0.0;
+            a->stat_patches = 0;
+            a->stat_patch_bytes = 0;
+            a->stat_patch_s = 0.0;
         }
 
         /* Cursor shape / position updates.  Pointer motion is tracked from

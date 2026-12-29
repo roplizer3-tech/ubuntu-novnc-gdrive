@@ -14,6 +14,7 @@
     PONG: 0x04,
     ERROR: 0x05,
     CURSOR: 0x06,
+    PATCH: 0x07,
     HELLO: 0x10,
     INPUT: 0x11,
     KEYFRAME_REQ: 0x12,
@@ -22,6 +23,7 @@
   };
   const FLAG_KEY = 0x01;
   const CURSOR_HAS_IMAGE = 0x01;
+  const PATCH_LZ4 = 0x01;
   const INPUT_MOVE = 1;
   const INPUT_BUTTON = 2;
   const INPUT_KEY = 3;
@@ -448,11 +450,7 @@
     maybeRequestKeyframe();
   }
 
-  function presentPendingFrame() {
-    state.frameRaf = 0;
-    const frame = state.pendingFrame;
-    state.pendingFrame = null;
-    if (!frame) return;
+  function drawFrameNow(frame) {
     const ctx = state.screenCtx;
     if (ctx) {
       try {
@@ -470,6 +468,23 @@
       state.firstFrameTimer = 0;
       hideVeil();
     }
+  }
+
+  function presentPendingFrame() {
+    state.frameRaf = 0;
+    const frame = state.pendingFrame;
+    state.pendingFrame = null;
+    if (frame) drawFrameNow(frame);
+  }
+
+  function flushPendingFrame() {
+    if (state.frameRaf) {
+      cancelAnimationFrame(state.frameRaf);
+      state.frameRaf = 0;
+    }
+    const frame = state.pendingFrame;
+    state.pendingFrame = null;
+    if (frame) drawFrameNow(frame);
   }
 
   function onVideoFrame(frame) {
@@ -520,6 +535,86 @@
     }
   }
 
+  /* ---------------- hybrid patch fast path ---------------- */
+
+  function lz4Decompress(src, dst) {
+    const sl = src.length;
+    const dl = dst.length;
+    let ip = 0, op = 0;
+    while (ip < sl) {
+      const token = src[ip++];
+      let lit = token >>> 4;
+      if (lit === 15) {
+        let b;
+        do {
+          if (ip >= sl) return -1;
+          b = src[ip++];
+          lit += b;
+        } while (b === 255);
+      }
+      if (ip + lit > sl || op + lit > dl) return -1;
+      if (lit) {
+        dst.set(src.subarray(ip, ip + lit), op);
+        ip += lit;
+        op += lit;
+      }
+      if (ip >= sl) break;
+      if (ip + 2 > sl) return -1;
+      const off = src[ip] | (src[ip + 1] << 8);
+      ip += 2;
+      if (off === 0 || off > op) return -1;
+      let ml = (token & 15) + 4;
+      if ((token & 15) === 15) {
+        let b;
+        do {
+          if (ip >= sl) return -1;
+          b = src[ip++];
+          ml += b;
+        } while (b === 255);
+      }
+      if (op + ml > dl) return -1;
+      let ref = op - off;
+      for (let i = 0; i < ml; i++) dst[op++] = dst[ref++];
+    }
+    return op;
+  }
+
+  function handlePatch(flags, body) {
+    if (body.byteLength < 12) return;
+    const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const x = dv.getUint16(0);
+    const y = dv.getUint16(2);
+    const w = dv.getUint16(4);
+    const h = dv.getUint16(6);
+    const rawLen = dv.getUint32(8);
+    if (!w || !h || rawLen !== w * h * 4) return;
+    if (x + w > state.width || y + h > state.height) return;
+    const data = body.subarray(12);
+    let raw;
+    if (flags & PATCH_LZ4) {
+      raw = new Uint8ClampedArray(rawLen);
+      if (lz4Decompress(data, raw) !== rawLen) {
+        logWarn('patch lz4 decode failed');
+        return;
+      }
+    } else {
+      if (data.byteLength !== rawLen) return;
+      raw = new Uint8ClampedArray(data.buffer, data.byteOffset, rawLen);
+    }
+    // Preserve display order: an older decoded VideoFrame must land first.
+    flushPendingFrame();
+    const ctx = state.screenCtx;
+    if (ctx) {
+      try {
+        ctx.putImageData(new ImageData(raw, w, h), x, y);
+      } catch (e) { /* ignore */ }
+    }
+    if (state.firstFrame) {
+      state.frameCount++;
+      state.framesTotal++;
+    }
+  }
+
   /* ---------------- VDS message handling ---------------- */
 
   function handleMessage(buf) {
@@ -547,6 +642,12 @@
         if (state.ready) {
           state.byteCount += len;
           decodeVideo(flags, seq, body);
+        }
+        break;
+      case VDS.PATCH:
+        if (state.ready) {
+          state.byteCount += len;
+          handlePatch(flags, body);
         }
         break;
       case VDS.PONG:
