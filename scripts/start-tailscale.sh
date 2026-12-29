@@ -124,13 +124,24 @@ if [ -n "${TAILSCALE_API_KEY:-}" ] && [ -n "${TAILSCALE_HOSTNAME:-}" ] && [ -n "
     CUR_LABEL="${CUR_DNS%%.*}"
     if [ -n "$CUR_LABEL" ] && [ "$CUR_LABEL" != "$TAILSCALE_HOSTNAME" ]; then
       echo "[tailscale] Renaming node ${CUR_LABEL} -> ${TAILSCALE_HOSTNAME}"
-      "$TS_BIN" --socket="$SOCK_FILE" set --hostname="$TAILSCALE_HOSTNAME" >/var/log/tailscale-rename.log 2>&1 || true
+      SELF_ID="$(printf '%s' "$DEV_JSON" | jq -r --arg ip "$TS_IP" \
+        '.devices[] | select(((.addresses // []) | index($ip)) != null) | .id' 2>/dev/null | head -n1 || true)"
+      if [ -n "$SELF_ID" ]; then
+        # Control-plane rename updates the DNS name (tailscale set --hostname
+        # alone only changes the local preference on an already-registered node).
+        curl -fsSL -u "${TAILSCALE_API_KEY}:" -X POST -H 'Content-Type: application/json' \
+          -d "{\"name\":\"${TAILSCALE_HOSTNAME}\"}" \
+          "https://api.tailscale.com/api/v2/device/${SELF_ID}/name" >/var/log/tailscale-rename.log 2>&1 || true
+      fi
       for _ in $(seq 1 20); do
         CUR_DNS="$("$TS_BIN" --socket="$SOCK_FILE" status --json 2>/dev/null | jq -r '.Self.DNSName // empty' 2>/dev/null || true)"
         CUR_LABEL="${CUR_DNS%%.*}"
         [ "$CUR_LABEL" = "$TAILSCALE_HOSTNAME" ] && break
         sleep 0.5
       done
+      if [ "$CUR_LABEL" != "$TAILSCALE_HOSTNAME" ]; then
+        "$TS_BIN" --socket="$SOCK_FILE" set --hostname="$TAILSCALE_HOSTNAME" >/dev/null 2>&1 || true
+      fi
     fi
   fi
 fi
