@@ -185,16 +185,19 @@ def run_unit_mode(opts: dict, pos: list[str], user_mode: bool, home: str) -> int
         return 0 if all_active else 3
 
     if cmd == "is-failed":
-        inactive_any = False
+        if not args:
+            return 1
+        any_failed = False
         for u in args:
             uname = shim.normalize_unit_name(u)
-            active, _, _ = shim.is_unit_active(uname, user_mode=user_mode)
-            if opts["quiet"]:
-                continue
-            print("inactive" if not active else "active")
-            if not active:
-                inactive_any = True
-        return 1 if inactive_any or not args else 0
+            active, _, st = shim.is_unit_active(uname, user_mode=user_mode)
+            failed = bool(st.get("failed")) and not active
+            if not opts["quiet"]:
+                print("failed" if failed else ("active" if active else "inactive"))
+            if failed:
+                any_failed = True
+        # systemctl semantics: 0 when at least one unit failed, non-zero otherwise.
+        return 0 if any_failed else 1
 
     if cmd == "is-enabled":
         if not args:
@@ -205,7 +208,14 @@ def run_unit_mode(opts: dict, pos: list[str], user_mode: bool, home: str) -> int
             cfg = shim.load_unit_config(uname, user_mode=user_mode, home=home)
             en = shim.is_unit_enabled(uname, user_mode=user_mode, home=home)
             if not opts["quiet"]:
-                print("enabled" if en else ("disabled" if cfg else "not-found"))
+                if shim.is_unit_masked(uname, user_mode=user_mode, home=home):
+                    print("masked")
+                elif en:
+                    print("enabled")
+                elif cfg:
+                    print("disabled")
+                else:
+                    print("not-found")
             if not en:
                 all_enabled = False
         return 0 if all_enabled else 1
@@ -230,6 +240,26 @@ def run_unit_mode(opts: dict, pos: list[str], user_mode: bool, home: str) -> int
                 shim.stop_unit(u, user_mode=user_mode)
             shim.disable_unit(u, user_mode=user_mode, home=home)
         return 0
+
+    if cmd == "mask":
+        rc = 0
+        for u in args:
+            if opts["now"]:
+                shim.stop_unit(u, user_mode=user_mode)
+            ok, msg = shim.mask_unit(u, user_mode=user_mode, home=home)
+            if not ok:
+                print(msg, file=sys.stderr)
+                rc = 1
+        return rc
+
+    if cmd == "unmask":
+        rc = 0
+        for u in args:
+            ok, msg = shim.unmask_unit(u, user_mode=user_mode, home=home)
+            if not ok:
+                print(msg, file=sys.stderr)
+                rc = 1
+        return rc
 
     if cmd == "start":
         rc = 0
@@ -285,8 +315,13 @@ def run_unit_mode(opts: dict, pos: list[str], user_mode: bool, home: str) -> int
 
     if cmd == "list-unit-files":
         for uname in shim.list_all_units(user_mode=user_mode, home=home):
-            en = "enabled" if shim.is_unit_enabled(uname, user_mode=user_mode, home=home) else "disabled"
-            print(f"{uname:48s} {en:10s} enabled")
+            if shim.is_unit_masked(uname, user_mode=user_mode, home=home):
+                state = "masked"
+            elif shim.is_unit_enabled(uname, user_mode=user_mode, home=home):
+                state = "enabled"
+            else:
+                state = "disabled"
+            print(f"{uname:48s} {state}")
         return 0
 
     if cmd == "list-jobs":

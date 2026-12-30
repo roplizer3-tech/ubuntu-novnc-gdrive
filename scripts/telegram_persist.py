@@ -30,18 +30,23 @@ Environment:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import re
 import secrets
 import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 CAPTION_TOKEN = "tgbackup"
+MANIFEST_MARKER = "| manifest |"
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_CONFIG = 2
 EXIT_NOT_FOUND = 3
+EXIT_VERIFY = 4
 MAX_ATTEMPTS = 3
 # Telegram's regular document upload limit is 2 GB; keep each part comfortably
 # below it so large Kali archives can be stored as ordered multi-part backups.
@@ -50,6 +55,10 @@ DEFAULT_PART_BYTES = 1800 * 1024 * 1024
 
 class ConfigError(Exception):
     """Raised for missing/invalid configuration or authorization problems."""
+
+
+class _VerifyError(Exception):
+    """Raised when a downloaded backup fails integrity verification."""
 
 
 def log(message: str) -> None:
@@ -95,6 +104,22 @@ def caption_for(name: str, gid: str, part_index: int = 1, part_total: int = 1) -
 def new_group_id() -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"{stamp}-{secrets.token_hex(3)}"
+
+
+def sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def manifest_filename(remote_name: str) -> str:
+    return remote_name + ".manifest.json"
+
+
+def manifest_caption(name: str, gid: str) -> str:
+    return f"{caption_marker(name)}{MANIFEST_MARKER} gid={gid}"
 
 
 GID_RE = re.compile(r"\bgid=([A-Za-z0-9_-]+)")
@@ -278,8 +303,21 @@ def document_filename(message) -> str | None:
     return getattr(file_obj, "name", None)
 
 
+def is_manifest_message(message) -> bool:
+    """Manifest documents carry the completion marker for a backup group."""
+    if getattr(message, "document", None) is None:
+        return False
+    caption = getattr(message, "message", None) or ""
+    if MANIFEST_MARKER in caption:
+        return True
+    filename = document_filename(message) or ""
+    return filename.endswith(".manifest.json")
+
+
 def is_backup_message(message, remote_name: str, name: str) -> bool:
     if getattr(message, "document", None) is None:
+        return False
+    if is_manifest_message(message):
         return False
     caption = getattr(message, "message", None) or ""
     filename = document_filename(message) or ""
@@ -301,38 +339,56 @@ async def find_backup_message(client, entity, remote_name: str, name: str):
     return found
 
 
-async def find_backup_group(client, entity, remote_name: str, name: str):
-    """Return the newest backup group as an ordered list of Telegram messages.
+async def _scan_backup_messages(client, entity, remote_name: str, name: str, pages: int = 3, page_size: int = 200):
+    """Paged newest-first scan (search first, unfiltered fallback)."""
+    for use_search in (True, False):
+        found = []
+        offset_id = 0
+        for _ in range(pages):
+            batch = 0
+            kwargs = {"limit": page_size, "offset_id": offset_id}
+            if use_search:
+                kwargs["search"] = CAPTION_TOKEN
+            async for message in client.iter_messages(entity, **kwargs):
+                batch += 1
+                offset_id = message.id
+                if is_backup_message(message, remote_name, name):
+                    found.append(message)
+            if batch < page_size:
+                break
+        if found:
+            return found
+        if not use_search:
+            return []
+    return []
+
+
+async def find_backup_group(client, entity, remote_name: str, name: str, gid: str | None = None):
+    """Return the newest backup group (or the group with the given gid).
 
     A single-file backup (legacy or new one-part upload) returns one message.
-    A multi-part backup returns all parts belonging to the newest gid sorted by
+    A multi-part backup returns all parts belonging to the group sorted by
     part number.
     """
-    async def scan(**kwargs):
-        found = []
-        async for message in client.iter_messages(entity, **kwargs):
-            if is_backup_message(message, remote_name, name):
-                found.append(message)
-        return found
-
-    messages = await scan(search=CAPTION_TOKEN, limit=300)
-    if not messages:
-        messages = await scan(limit=300)
+    messages = await _scan_backup_messages(client, entity, remote_name, name)
     if not messages:
         return []
-    newest = messages[0]
-    gid = caption_gid(newest)
     if gid is None:
-        # Legacy single-file backup before multipart support.
-        return [newest]
+        newest = messages[0]
+        gid = caption_gid(newest)
+        if gid is None:
+            # Legacy single-file backup before multipart support.
+            return [newest]
     group = [m for m in messages if caption_gid(m) == gid]
+    if not group:
+        return []
 
     def sort_key(message):
         meta = caption_part(message)
         return (meta[0] if meta else message.id, message.id)
 
     group.sort(key=sort_key)
-    meta = caption_part(newest)
+    meta = caption_part(group[0])
     if meta:
         total = meta[1]
         if len(group) != total:
@@ -340,6 +396,40 @@ async def find_backup_group(client, entity, remote_name: str, name: str):
                 f"incomplete multipart backup gid={gid}: found {len(group)} of {total} parts"
             )
     return group
+
+
+async def find_manifest(client, entity, remote_name: str, name: str):
+    """Newest manifest document for this backup name, or None."""
+    async for message in client.iter_messages(entity, search=CAPTION_TOKEN, limit=200):
+        if not is_manifest_message(message):
+            continue
+        caption = getattr(message, "message", None) or ""
+        if caption_marker(name) in caption:
+            return message
+    return None
+
+
+async def send_manifest(client, entity, remote_name: str, name: str, gid: str, manifest: dict) -> None:
+    """Upload the small completion manifest document (last message of a group)."""
+    from telethon.tl.types import DocumentAttributeFilename
+
+    payload = json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8")
+    path = os.path.join(tempfile.gettempdir(), f"tgbackup-manifest-{gid}.json")
+    with open(path, "wb") as handle:
+        handle.write(payload)
+    try:
+        await client.send_file(
+            entity,
+            path,
+            caption=manifest_caption(name, gid),
+            force_document=True,
+            attributes=[DocumentAttributeFilename(manifest_filename(remote_name))],
+        )
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +447,35 @@ def test_backup_parts(directory: str, remote_name: str) -> list[str]:
     )
 
 
+def test_write_manifest(directory: str, remote_name: str, local_path: str, parts: int) -> None:
+    manifest = {
+        "v": 3,
+        "name": backup_name(),
+        "gid": new_group_id(),
+        "parts": parts,
+        "size": os.path.getsize(local_path),
+        "sha256": sha256_file(local_path),
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "image": env("BACKUP_IMAGE_VERSION", ""),
+    }
+    path = os.path.join(directory, manifest_filename(remote_name))
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def test_read_manifest(directory: str, remote_name: str) -> dict | None:
+    path = os.path.join(directory, manifest_filename(remote_name))
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
 def test_upload(local_path: str, remote_name: str) -> int:
     directory = test_dir()
     os.makedirs(directory, exist_ok=True)
@@ -369,6 +488,7 @@ def test_upload(local_path: str, remote_name: str) -> int:
         os.replace(temp_path, destination)
         for old_part in test_backup_parts(directory, remote_name):
             os.remove(old_part)
+        test_write_manifest(directory, remote_name, local_path, 1)
         log(f"uploaded {remote_name} ({size} bytes) to local test dir {directory}")
         return EXIT_OK
 
@@ -390,6 +510,7 @@ def test_upload(local_path: str, remote_name: str) -> int:
         for old_part in test_backup_parts(directory, remote_name):
             if old_part not in keep_set and old_part not in written:
                 os.remove(old_part)
+        test_write_manifest(directory, remote_name, local_path, total)
         log(f"uploaded {remote_name} as {total} parts ({size} bytes) to local test dir {directory}")
         return EXIT_OK
     finally:
@@ -401,6 +522,7 @@ def test_download(remote_name: str, dest_path: str) -> int:
     if not os.path.isdir(directory):
         log(f"no backup {remote_name!r} found in local test dir {directory}")
         return EXIT_NOT_FOUND
+    manifest = test_read_manifest(directory, remote_name)
     parts = test_backup_parts(directory, remote_name)
     single = os.path.join(directory, remote_name)
     temp_path = f"{dest_path}.part.{os.getpid()}"
@@ -409,15 +531,28 @@ def test_download(remote_name: str, dest_path: str) -> int:
             for part in parts:
                 with open(part, "rb") as src:
                     shutil.copyfileobj(src, out, length=1024 * 1024)
-        os.replace(temp_path, dest_path)
-        log(f"downloaded {remote_name} ({os.path.getsize(dest_path)} bytes, {len(parts)} parts) from local test dir")
-        return EXIT_OK
-    if not os.path.isfile(single):
+    elif os.path.isfile(single):
+        shutil.copyfile(single, temp_path)
+    else:
         log(f"no backup {remote_name!r} found in local test dir {directory}")
         return EXIT_NOT_FOUND
-    shutil.copyfile(single, temp_path)
+    if manifest:
+        expected_parts = int(manifest.get("parts") or 1)
+        found_parts = len(parts) if parts else 1
+        if found_parts != expected_parts:
+            log(f"ERROR: manifest expects {expected_parts} part(s), found {found_parts}")
+            os.remove(temp_path)
+            return EXIT_VERIFY
+        actual = sha256_file(temp_path)
+        if manifest.get("sha256") and actual != manifest["sha256"]:
+            log(f"ERROR: sha256 mismatch: expected {manifest['sha256']}, got {actual}")
+            os.remove(temp_path)
+            return EXIT_VERIFY
     os.replace(temp_path, dest_path)
-    log(f"downloaded {remote_name} ({os.path.getsize(dest_path)} bytes) from local test dir")
+    if parts:
+        log(f"downloaded {remote_name} ({os.path.getsize(dest_path)} bytes, {len(parts)} parts) from local test dir")
+    else:
+        log(f"downloaded {remote_name} ({os.path.getsize(dest_path)} bytes) from local test dir")
     return EXIT_OK
 
 
@@ -483,6 +618,18 @@ async def _upload_once(local_path: str, remote_name: str) -> int:
                     log(f"uploaded message id {message.id} to chat {label!r}")
                 else:
                     log(f"uploaded part {index}/{total} as message id {message.id}")
+            manifest = {
+                "v": 3,
+                "name": name,
+                "gid": gid,
+                "parts": total,
+                "size": size,
+                "sha256": sha256_file(local_path),
+                "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "image": env("BACKUP_IMAGE_VERSION", ""),
+            }
+            await send_manifest(client, entity, remote_name, name, gid, manifest)
+            log(f"uploaded manifest for gid={gid} ({total} part(s), sha256={manifest['sha256'][:12]}...)")
             await delete_old_backups(client, entity, gid, remote_name, name)
             return EXIT_OK
         except Exception:
@@ -512,7 +659,10 @@ async def delete_old_backups(client, entity, current_gid: str, remote_name: str,
         groups: dict[str, list[int]] = {}
         order: list[str] = []
         async for message in client.iter_messages(entity, **kwargs):
-            if not is_backup_message(message, remote_name, name):
+            if is_manifest_message(message):
+                if caption_marker(name) not in (getattr(message, "message", None) or ""):
+                    continue
+            elif not is_backup_message(message, remote_name, name):
                 continue
             gid = _group_id_for(message)
             if gid not in groups:
@@ -569,11 +719,30 @@ async def _download_once(remote_name: str, dest_path: str) -> int:
         await ensure_authorized(client)
         entity = await resolve_chat(client, chat_value)
         label = entity_label(entity, chat_value)
-        group = await find_backup_group(client, entity, remote_name, name)
+        manifest = None
+        manifest_msg = await find_manifest(client, entity, remote_name, name)
+        if manifest_msg is not None:
+            try:
+                raw = await client.download_media(manifest_msg, file=bytes)
+                manifest = json.loads(raw.decode("utf-8"))
+            except Exception as exc:
+                log(f"warning: could not read backup manifest: {type(exc).__name__}: {exc}")
+                manifest = None
+        group = await find_backup_group(client, entity, remote_name, name, gid=(manifest or {}).get("gid"))
         if not group:
             log(f"no backup named {remote_name!r} found in chat {label!r}")
             return EXIT_NOT_FOUND
         total_parts = len(group)
+        if manifest:
+            expected_parts = int(manifest.get("parts") or total_parts)
+            if total_parts != expected_parts:
+                log(f"ERROR: manifest expects {expected_parts} part(s), found {total_parts}")
+                return EXIT_VERIFY
+            expected_size = int(manifest.get("size") or 0)
+            actual_size = sum(int(getattr(getattr(m, "document", None), "size", 0) or 0) for m in group)
+            if expected_size and actual_size != expected_size:
+                log(f"ERROR: manifest size mismatch: expected {expected_size}, found {actual_size}")
+                return EXIT_VERIFY
         log(f"downloading backup '{remote_name}' from chat {label!r} ({total_parts} part(s))...")
         temp_path = f"{dest_path}.part"
         if os.path.exists(temp_path):
@@ -597,7 +766,20 @@ async def _download_once(remote_name: str, dest_path: str) -> int:
                             f"part {index}/{total_parts} size mismatch: expected {expected} bytes, received {received}"
                         )
                     received_total += received
+            if manifest and manifest.get("sha256"):
+                actual = sha256_file(temp_path)
+                if actual != manifest["sha256"]:
+                    log(f"ERROR: sha256 mismatch: expected {manifest['sha256']}, got {actual}")
+                    raise _VerifyError("sha256 mismatch")
             os.replace(temp_path, dest_path)
+        except _VerifyError as exc:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            log(f"ERROR: {exc}")
+            return EXIT_VERIFY
         except Exception:
             if os.path.exists(temp_path):
                 try:
