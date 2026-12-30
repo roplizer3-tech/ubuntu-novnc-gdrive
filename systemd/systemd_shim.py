@@ -13,7 +13,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-SYSTEMD_VERSION = "255.4-1ubuntu8"
+SYSTEMD_VERSION = "255.4-kali"
 STATE_DIR = "/run/systemd-user-pids"
 LOG_DIR = "/var/log/systemd-user"
 
@@ -96,6 +96,20 @@ def find_unit_file(unit: str, user_mode: bool = True, home: Optional[str] = None
         if os.path.isfile(path):
             return path
     return None
+
+
+def is_unit_masked(unit: str, user_mode: bool = True, home: Optional[str] = None) -> bool:
+    """A masked unit is a symlink to /dev/null in the unit directory."""
+    unit = normalize_unit_name(unit)
+    if user_mode:
+        base = os.path.join(home or resolve_home(), ".config", "systemd", "user")
+    else:
+        base = "/etc/systemd/system"
+    path = os.path.join(base, unit)
+    try:
+        return os.path.islink(path) and os.readlink(path) == "/dev/null"
+    except OSError:
+        return False
 
 
 def find_dropins(unit: str, user_mode: bool = True, home: Optional[str] = None) -> List[str]:
@@ -430,6 +444,11 @@ def start_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) ->
     if active:
         return True, f"{unit} already active (pid {existing_pid})."
 
+    prev = read_unit_state(unit, user_mode=user_mode)
+    restarts = int(prev.get("restarts") or 0)
+    if prev and not prev.get("manual_stop") and int(prev.get("last_exit_code") or 0) != 0:
+        restarts += 1
+
     env = _build_process_env(cfg, h)
     cwd = cfg.get("working_directory") or h
     cwd = cwd.replace("%h", h)
@@ -472,6 +491,8 @@ def start_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) ->
                 "pid": 0,
                 "active": cfg.get("remain_after_exit", False),
                 "remain_active": cfg.get("remain_after_exit", False),
+                "failed": res.returncode != 0,
+                "restarts": restarts,
                 "invocation_id": uuid.uuid4().hex,
                 "started_at_usec": int(time.time() * 1_000_000),
                 "last_exit_code": res.returncode,
@@ -498,6 +519,8 @@ def start_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) ->
             "pid": 0,
             "active": False,
             "remain_active": False,
+            "failed": rc != 0,
+            "restarts": restarts,
             "invocation_id": inv_id,
             "started_at_usec": now_usec,
             "exited_at_usec": int(time.time() * 1_000_000),
@@ -508,6 +531,8 @@ def start_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) ->
                 "pid": 0,
                 "active": True,
                 "remain_active": True,
+                "failed": False,
+                "restarts": restarts,
                 "invocation_id": inv_id,
                 "started_at_usec": now_usec,
                 "last_exit_code": 0,
@@ -520,6 +545,8 @@ def start_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) ->
         "pgid": proc.pid,
         "active": True,
         "remain_active": False,
+        "failed": False,
+        "restarts": restarts,
         "invocation_id": inv_id,
         "started_at_usec": now_usec,
         "last_exit_code": 0,
@@ -556,6 +583,7 @@ def stop_unit(unit: str, user_mode: bool = True) -> Tuple[bool, str]:
     st["pid"] = 0
     st["active"] = False
     st["remain_active"] = False
+    st["failed"] = False
     st["exited_at_usec"] = int(time.time() * 1_000_000)
     st["manual_stop"] = True
     write_unit_state(unit, st, user_mode=user_mode)
@@ -612,21 +640,91 @@ def disable_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) 
     return True, ""
 
 
+def mask_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) -> Tuple[bool, str]:
+    h = home or resolve_home()
+    unit = normalize_unit_name(unit)
+    base_dir = os.path.join(h, ".config", "systemd", "user") if user_mode else "/etc/systemd/system"
+    os.makedirs(base_dir, exist_ok=True)
+    lpath = os.path.join(base_dir, unit)
+    if os.path.lexists(lpath):
+        if os.path.islink(lpath) and os.readlink(lpath) == "/dev/null":
+            return True, ""
+        try:
+            # Keep the original unit file so `unmask` can restore it.
+            os.replace(lpath, lpath + ".masked-orig")
+        except OSError as exc:
+            return False, f"cannot mask {unit}: {exc}"
+    try:
+        os.symlink("/dev/null", lpath)
+    except OSError as exc:
+        return False, f"cannot mask {unit}: {exc}"
+    return True, ""
+
+
+def unmask_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) -> Tuple[bool, str]:
+    h = home or resolve_home()
+    unit = normalize_unit_name(unit)
+    base_dir = os.path.join(h, ".config", "systemd", "user") if user_mode else "/etc/systemd/system"
+    lpath = os.path.join(base_dir, unit)
+    if os.path.islink(lpath) and os.readlink(lpath) == "/dev/null":
+        try:
+            os.unlink(lpath)
+        except OSError as exc:
+            return False, f"cannot unmask {unit}: {exc}"
+    orig = lpath + ".masked-orig"
+    if os.path.exists(orig):
+        try:
+            os.replace(orig, lpath)
+        except OSError as exc:
+            return False, f"cannot unmask {unit}: {exc}"
+    return True, ""
+
+
 def _read_proc_metrics(pid: int) -> Tuple[int, int, str]:
+    """Return (tasks, rss_bytes, cmdline) summed over the unit's process group.
+
+    Units are started with start_new_session=True, so the leader pid is also the
+    process-group id. Summing the whole group accounts for forked workers
+    instead of reporting only the main process (systemd reports cgroup totals).
+    """
     if pid <= 0 or not is_pid_alive(pid):
         return 0, 0, ""
-    tasks = 1
+    tasks = 0
     mem_bytes = 0
     cmdline = ""
     try:
-        with open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if line.startswith("Threads:"):
-                    tasks = int(line.split(":", 1)[1].strip())
-                elif line.startswith("VmRSS:"):
-                    parts = line.split(":", 1)[1].strip().split()
-                    if parts:
-                        mem_bytes = int(parts[0]) * 1024
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            p = int(entry)
+            try:
+                with open(f"/proc/{p}/stat", "r", encoding="utf-8", errors="replace") as f:
+                    stat = f.read()
+                rparen = stat.rfind(")")
+                if rparen == -1:
+                    continue
+                fields = stat[rparen + 2:].split()
+                # fields: state ppid pgrp ...
+                if len(fields) < 3:
+                    continue
+                if int(fields[2]) != pid and p != pid:
+                    continue
+                with open(f"/proc/{p}/status", "r", encoding="utf-8", errors="replace") as sf:
+                    for line in sf:
+                        if line.startswith("Threads:"):
+                            try:
+                                tasks += int(line.split(":", 1)[1].strip())
+                            except ValueError:
+                                pass
+                        elif line.startswith("VmRSS:"):
+                            parts = line.split(":", 1)[1].strip().split()
+                            if parts:
+                                try:
+                                    mem_bytes += int(parts[0]) * 1024
+                                except ValueError:
+                                    pass
+            except (OSError, ValueError):
+                continue
     except OSError:
         pass
     try:
@@ -643,7 +741,10 @@ def list_all_units(user_mode: bool = True, home: Optional[str] = None) -> List[s
     for d in unit_search_paths(user_mode=user_mode, home=home):
         if os.path.isdir(d):
             for fname in os.listdir(d):
-                if fname.endswith(".service") and os.path.isfile(os.path.join(d, fname)):
+                if not fname.endswith(".service"):
+                    continue
+                path = os.path.join(d, fname)
+                if os.path.isfile(path) or (os.path.islink(path) and os.readlink(path) == "/dev/null"):
                     found.add(fname)
     return sorted(found)
 
@@ -677,9 +778,11 @@ def get_unit_property(
         inv_bytes = [0] * 16
 
     if iface == "org.freedesktop.systemd1.Unit":
-        load_state = "loaded" if cfg else "not-found"
-        active_state = "active" if active else "inactive"
-        sub_state = "running" if active else "dead"
+        failed = bool(st.get("failed")) and not active
+        masked = is_unit_masked(unit, user_mode=user_mode, home=h)
+        load_state = "masked" if masked else ("loaded" if cfg else "not-found")
+        active_state = "active" if active else ("failed" if failed else "inactive")
+        sub_state = "running" if active else ("failed" if failed else "dead")
         unit_file_state = "enabled" if enabled else ("disabled" if cfg else "not-found")
         mapping: Dict[str, Tuple[str, Any]] = {
             "Id": ("s", unit),
@@ -744,8 +847,8 @@ def get_unit_property(
             "Delegate": ("b", cfg["delegate"] if cfg else False),
             "DelegateSubgroup": ("s", cfg["delegate_subgroup"] if cfg else ""),
             "OOMPolicy": ("s", cfg["oom_policy"] if cfg else "stop"),
-            "Result": ("s", "success"),
-            "NRestarts": ("u", 0),
+            "Result": ("s", "exit-code" if (st.get("failed") and not active) else "success"),
+            "NRestarts": ("u", int(st.get("restarts") or 0)),
             "MainPID": ("u", pid),
             "ExecMainPID": ("u", pid),
             "ExecMainStatus": ("i", int(st.get("last_exit_code") or 0)),

@@ -65,9 +65,19 @@ unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_
   BACKUP_NAME BACKUP_INTERVAL BACKUP_KEEP \
   VNC_PASSWORD TAILSCALE_API_KEY TAILSCALE_AUTHKEY
 
-# 2. Restore /persist from Telegram if a backup is available
+# 2. Restore /persist from Telegram if a backup is available.
+# The restore is staged and swapped atomically, so a failure leaves the previous
+# /persist untouched. We log loudly and record the failure instead of silently
+# booting on a half-restored tree.
 echo "[entrypoint] Checking Telegram restore..."
-/system-init/scripts/telegram-persist.sh restore || true
+RESTORE_RC=0
+/system-init/scripts/telegram-persist.sh restore || RESTORE_RC=$?
+if [ "$RESTORE_RC" -ne 0 ]; then
+  echo "[entrypoint] WARNING: Telegram restore failed (code ${RESTORE_RC}). Existing /persist kept untouched; booting with current state." >&2
+  date -Is > /run/restore_failed
+else
+  rm -f /run/restore_failed
+fi
 
 # 3. Persist /usr and system directories (real directories on same FS, symlinks only if separate /persist mount)
 echo "[entrypoint] Preparing persistent directories..."
@@ -309,7 +319,7 @@ fi
 
 cat > /usr/local/bin/backup-now <<'EOF'
 #!/usr/bin/env bash
-exec /system-init/scripts/telegram-persist.sh backup
+BACKUP_FORCE=1 exec /system-init/scripts/telegram-persist.sh backup
 EOF
 chmod +x /usr/local/bin/backup-now
 

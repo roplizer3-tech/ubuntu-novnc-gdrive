@@ -105,7 +105,12 @@
     frameCount: 0,
     byteCount: 0,
     framesTotal: 0,
-    statT0: performance.now(),
+    statSamples: [],
+    droppedFrames: 0,
+    lastPresentAt: 0,
+    paused: false,
+    crf: 22,
+    maxrateMbps: 6,
     firstFrame: false,
   };
 
@@ -462,6 +467,7 @@
     } catch (e) { /* ignore */ }
     state.frameCount++;
     state.framesTotal++;
+    state.lastPresentAt = performance.now();
     if (!state.firstFrame) {
       state.firstFrame = true;
       clearTimeout(state.firstFrameTimer);
@@ -517,9 +523,22 @@
       state.awaitingKey = false;
     }
     if (dec.decodeQueueSize > 8) {
-      recoverDecoder('decode queue');
+      // Drop delta frames instead of resetting the decoder: a reset forces a
+      // fresh keyframe and shows up as flicker on slow links. Only recover when
+      // the queue stays stuck (too many drops or nothing presented for 2s).
+      if (!isKey) {
+        state.droppedFrames++;
+        const stuck = state.lastPresentAt > 0 && (performance.now() - state.lastPresentAt > 2000);
+        if (state.droppedFrames > 30 || stuck) {
+          state.droppedFrames = 0;
+          recoverDecoder('decode queue stuck');
+        }
+        return;
+      }
+      recoverDecoder('keyframe queue');
       return;
     }
+    state.droppedFrames = 0;
     state.decodeTs += state.frameUs;
     try {
       dec.decode(
@@ -639,13 +658,13 @@
         handleConfig(body);
         break;
       case VDS.VIDEO:
-        if (state.ready) {
+        if (state.ready && !state.paused) {
           state.byteCount += len;
           decodeVideo(flags, seq, body);
         }
         break;
       case VDS.PATCH:
-        if (state.ready) {
+        if (state.ready && !state.paused) {
           state.byteCount += len;
           handlePatch(flags, body);
         }
@@ -1010,6 +1029,12 @@
           return;
         }
         if (!state.ready) return;
+        if (e.repeat) {
+          // The X server auto-repeats while the key stays down; re-sending
+          // keydown for every browser repeat only wastes bandwidth.
+          e.preventDefault();
+          return;
+        }
         const ks = keysymFor(e);
         if (!ks) return;
         e.preventDefault();
@@ -1043,10 +1068,22 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         releaseAllInput(false);
-      } else if (!state.wsOpen && !state.manualClose && !state.fatal) {
-        clearTimeout(state.reconnectTimer);
-        state.backoff = 400;
-        connect();
+        state.paused = true;
+      } else {
+        if (state.paused) {
+          state.paused = false;
+          if (state.ready) {
+            // Frames were skipped while hidden: resume from a clean keyframe.
+            state.awaitingKey = true;
+            state.droppedFrames = 0;
+            maybeRequestKeyframe();
+          }
+        }
+        if (!state.wsOpen && !state.manualClose && !state.fatal) {
+          clearTimeout(state.reconnectTimer);
+          state.backoff = 400;
+          connect();
+        }
       }
     });
     window.addEventListener('online', () => {
@@ -1122,17 +1159,41 @@
     }
     window.addEventListener('resize', fit);
 
+    // Adaptive quality: nudge CRF / max bitrate towards the measured link.
+    setInterval(() => {
+      if (!state.ready || !state.wsOpen || state.paused) return;
+      const q = state.decoder ? state.decoder.decodeQueueSize : 0;
+      const rtt = state.rtt || 0;
+      let crf = state.crf;
+      let mbps = state.maxrateMbps;
+      if (rtt > 150 || q > 4) {
+        crf = Math.min(40, crf + 4);
+        mbps = Math.max(1, mbps - 1);
+      } else if (rtt > 0 && rtt < 60 && q === 0) {
+        crf = Math.max(18, crf - 2);
+        mbps = Math.min(6, mbps + 1);
+      }
+      if (crf !== state.crf || mbps !== state.maxrateMbps) {
+        state.crf = crf;
+        state.maxrateMbps = mbps;
+        sendVds(VDS.SET_QUALITY, 0, 0, new Uint8Array([crf, mbps]));
+      }
+    }, 2000);
+
     setInterval(() => {
       const now = performance.now();
-      const dt = (now - state.statT0) / 1000;
+      state.statSamples.push({ t: now, frames: state.frameCount, bytes: state.byteCount });
+      while (state.statSamples.length > 1 && now - state.statSamples[0].t > 2000) {
+        state.statSamples.shift();
+      }
+      const first = state.statSamples[0];
+      const dt = (now - first.t) / 1000;
       if (dt <= 0) return;
-      const fps = state.frameCount / dt;
-      const kbps = (state.byteCount * 8) / dt / 1000;
-      els.statFps.textContent = state.frameCount > 0 ? (fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1)) : '0';
+      const frames = state.frameCount - first.frames;
+      const fps = frames / dt;
+      const kbps = ((state.byteCount - first.bytes) * 8) / dt / 1000;
+      els.statFps.textContent = frames > 0 ? (fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1)) : '0';
       els.statKbps.textContent = String(Math.round(kbps));
-      state.statT0 = now;
-      state.frameCount = 0;
-      state.byteCount = 0;
     }, 500);
   }
 

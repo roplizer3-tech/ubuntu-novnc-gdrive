@@ -2,7 +2,8 @@ name: vdesk fast compile + protocol check
 
 on:
   push:
-    branches: [ "vdesk-dev" ]
+    branches: [ "main", "vdesk-dev" ]
+  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -23,7 +24,8 @@ jobs:
         run: |
           set -e
           for f in scripts/start-vdesk.sh scripts/entrypoint.sh scripts/fix-desktop-runtime.sh scripts/xstartup \
-                   scripts/start-desktop-auth.sh scripts/start-tailscale.sh scripts/start-gateway-nginx.sh scripts/sys-status; do
+                   scripts/start-desktop-auth.sh scripts/start-tailscale.sh scripts/start-gateway-nginx.sh scripts/sys-status \
+                   scripts/telegram-persist.sh scripts/loginctl scripts/hostnamectl scripts/timedatectl; do
             bash -n "$f"
             echo "bash ok: $f"
           done
@@ -79,3 +81,17 @@ jobs:
           kill "$AGENT_PID" 2>/dev/null || true
           wait "$AGENT_PID" 2>/dev/null || true
           grep -q 'websocket open' /tmp/vdesk-agent.log
+
+  unit-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pytest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3 python3-pytest
+
+      - name: Run unit tests (systemd shim, systemctl wrapper, backup manifest)
+        run: python3 -m pytest tests/ -q

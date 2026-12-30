@@ -536,6 +536,7 @@ static int submit_picture(agent_t *a, int type, bool *out_key, const uint8_t **o
 static void broadcast_video(agent_t *a, bool is_key, const uint8_t *data, size_t len);
 static void send_cursor(agent_t *a, bool include_image, bool query_pointer);
 static void send_config(client_t *c);
+static void enc_set_quality(agent_t *a, int crf, int maxrate);
 
 /* ---------------- WebSocket helpers ---------------- */
 
@@ -921,7 +922,11 @@ static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
             c->need_keyframe = true;
         break;
     case VDS_SET_QUALITY:
-        /* reserved for adaptive quality (ignored in this version) */
+        if (c->ready && len >= 1) {
+            int crf = body[0];
+            int maxrate = (len >= 2 && body[1] > 0) ? (int)body[1] * 1000 : g_agent.cfg.maxrate;
+            enc_set_quality(&g_agent, crf, maxrate);
+        }
         break;
     case VDS_PING:
         ws_send_vds(c, VDS_PONG, 0, seq, body, len);
@@ -1963,6 +1968,34 @@ static bool enc_init(agent_t *a)
            a->cfg.preset, a->cfg.crf, a->cfg.maxrate, a->cfg.threads, p->b_sliced_threads, a->cfg.keyint,
            a->frame_delay, av[1], av[2], av[3], a->avcc_len);
     return true;
+}
+
+/* Reconfigure CRF / maxrate at runtime (VDS_SET_QUALITY) without reopening the encoder. */
+static void enc_set_quality(agent_t *a, int crf, int maxrate)
+{
+    if (!a->enc)
+        return;
+    if (crf < 10)
+        crf = 10;
+    if (crf > 45)
+        crf = 45;
+    if (maxrate < 300)
+        maxrate = 300;
+    if (maxrate > 12000)
+        maxrate = 12000;
+    if (crf == a->cfg.crf && maxrate == a->cfg.maxrate)
+        return;
+    a->param.rc.f_rf_constant = (float)crf;
+    a->param.rc.f_rf_constant_max = (float)(crf + 8);
+    a->param.rc.i_vbv_max_bitrate = maxrate;
+    a->param.rc.i_vbv_buffer_size = maxrate;
+    if (x264_encoder_reconfig(a->enc, &a->param) == 0) {
+        a->cfg.crf = crf;
+        a->cfg.maxrate = maxrate;
+        logmsg("quality changed: crf=%d maxrate=%dkbps", crf, maxrate);
+    } else {
+        logmsg("quality reconfig failed (crf=%d maxrate=%d)", crf, maxrate);
+    }
 }
 
 /* Capture the X root window and convert it into a->pic_in (no encoding yet). */
