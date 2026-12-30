@@ -46,6 +46,8 @@ jobs:
             docker logs ci-light | tail -40
             exit 1
           fi
+          echo "=== diagnostics ==="
+          docker exec ci-light bash -c 'ps -eo pid,ppid,comm,args --sort=pid | head -40; echo "--- vdesk log ---"; tail -30 /var/log/systemd-user/vdesk_2eservice.log 2>/dev/null || true; echo "--- shell log ---"; tail -20 /var/log/desktop-shell.log 2>/dev/null || true; echo "--- systemctl ---"; systemctl status vdesk.service || true' || true
           docker exec ci-light bash -c '
             set -e
             [ "$(cat /system-init/.image_version)" = "v7.0.0-light" ]
