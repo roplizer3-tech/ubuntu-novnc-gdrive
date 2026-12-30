@@ -24,6 +24,11 @@ jobs:
           docker system prune -af || true
           df -h /
 
+      - name: Palette unit test
+        run: |
+          gcc -O2 -Wall -Wextra -o /tmp/test_palette vdesk/tools/test_palette.c
+          /tmp/test_palette
+
       - name: Build light image
         run: |
           docker build -f Dockerfile.light -t vdesk-light:ci .

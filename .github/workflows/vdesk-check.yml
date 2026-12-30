@@ -34,6 +34,11 @@ jobs:
           node --check vdesk/web/app.js
           echo "js ok"
 
+      - name: Palette unit test
+        run: |
+          gcc -O2 -Wall -Wextra -o /tmp/test_palette vdesk/tools/test_palette.c
+          /tmp/test_palette
+
       - name: Compile vdesk-agent (warnings visible)
         run: |
           gcc --version | head -1

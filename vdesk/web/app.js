@@ -24,6 +24,7 @@
   const FLAG_KEY = 0x01;
   const CURSOR_HAS_IMAGE = 0x01;
   const PATCH_LZ4 = 0x01;
+  const PATCH_PALETTE = 0x02;
   const INPUT_MOVE = 1;
   const INPUT_BUTTON = 2;
   const INPUT_KEY = 3;
@@ -610,7 +611,35 @@
     if (x + w > state.width || y + h > state.height) return;
     const data = body.subarray(12);
     let raw;
-    if (flags & PATCH_LZ4) {
+    if (flags & PATCH_PALETTE) {
+      // 64-byte RGBA palette followed by 4-bit indices (LZ4 when flagged).
+      if (data.byteLength < 64) return;
+      const pal = data.subarray(0, 64);
+      const idxData = data.subarray(64);
+      const npix = w * h;
+      const packedLen = (npix + 1) >> 1;
+      const packed = new Uint8Array(packedLen);
+      if (flags & PATCH_LZ4) {
+        if (lz4Decompress(idxData, packed) !== packedLen) {
+          logWarn('palette lz4 decode failed');
+          return;
+        }
+      } else {
+        if (idxData.byteLength !== packedLen) return;
+        packed.set(idxData);
+      }
+      raw = new Uint8ClampedArray(npix * 4);
+      for (let i = 0; i < npix; i++) {
+        const byte = packed[i >> 1];
+        const idx = (i & 1) ? (byte >> 4) : (byte & 0x0f);
+        const o = i * 4;
+        const p = idx * 4;
+        raw[o] = pal[p];
+        raw[o + 1] = pal[p + 1];
+        raw[o + 2] = pal[p + 2];
+        raw[o + 3] = pal[p + 3];
+      }
+    } else if (flags & PATCH_LZ4) {
       raw = new Uint8ClampedArray(rawLen);
       if (lz4Decompress(data, raw) !== rawLen) {
         logWarn('patch lz4 decode failed');

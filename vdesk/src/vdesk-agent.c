@@ -67,6 +67,8 @@
 #include <x264.h>
 #include <lz4.h>
 
+#include "palette.h"
+
 #ifdef __SSE2__
 #include <emmintrin.h>
 #endif
@@ -103,6 +105,7 @@ enum {
 #define VDS_FLAG_KEY 0x01
 #define VDS_CURSOR_HAS_IMAGE 0x01
 #define VDS_PATCH_LZ4 0x01
+#define VDS_PATCH_PALETTE 0x02
 #define VDS_CODEC_AVC1 1
 
 /* Hybrid Smart: small damage bounding boxes are sent as RGBA patches (no x264);
@@ -491,6 +494,10 @@ typedef struct {
     size_t patch_comp_cap;
     uint8_t *patch_wire;
     size_t patch_wire_cap;
+    uint8_t *pal_idx;      /* packed 4-bit indices for the palette candidate */
+    size_t pal_idx_cap;
+    uint8_t *pal_comp;     /* LZ4 of the packed indices */
+    size_t pal_comp_cap;
 
     /* main loop state */
     bool dirty;
@@ -2085,7 +2092,7 @@ static bool ensure_buf(uint8_t **buf, size_t *cap, size_t need)
 /* Build a PATCH payload for the accumulated damage bounding box.  Returns
  * false when the box is too large or incompressible; the caller then uses the
  * H.264 video path instead. */
-static bool capture_patch(agent_t *a, bool *out_lz4, size_t *out_len)
+static bool capture_patch(agent_t *a, uint8_t *out_flags, size_t *out_len)
 {
     if (!a->have_damage || !a->dmg_valid)
         return false;
@@ -2099,7 +2106,8 @@ static bool capture_patch(agent_t *a, bool *out_lz4, size_t *out_len)
     XImage *im = XGetImage(a->dpy, a->root, x, y, (unsigned int)w, (unsigned int)h, AllPlanes, ZPixmap);
     if (!im)
         return false;
-    size_t raw_len = (size_t)w * (size_t)h * 4;
+    size_t npix = (size_t)w * (size_t)h;
+    size_t raw_len = npix * 4;
     if (!ensure_buf(&a->patch_rgba, &a->patch_rgba_cap, raw_len)) {
         XDestroyImage(im);
         return false;
@@ -2119,24 +2127,49 @@ static bool capture_patch(agent_t *a, bool *out_lz4, size_t *out_len)
     }
     XDestroyImage(im);
 
+    /* Candidate A: LZ4 over raw RGBA. */
     int bound = LZ4_compressBound((int)raw_len);
     if (!ensure_buf(&a->patch_comp, &a->patch_comp_cap, (size_t)bound))
         return false;
     int clen = LZ4_compress_default((const char *)dst, (char *)a->patch_comp, (int)raw_len, bound);
-    bool use_lz4 = false;
-    size_t data_len = 0;
-    const uint8_t *data = NULL;
-    if (clen > 0 && (size_t)clen < raw_len) {
-        use_lz4 = true;
-        data_len = (size_t)clen;
-        data = a->patch_comp;
-    } else {
-        data_len = raw_len;
-        data = dst;
+    size_t best_len = raw_len;
+    uint8_t best_flags = 0;
+    const uint8_t *best_data = dst;
+    if (clen > 0 && (size_t)clen < best_len) {
+        best_len = (size_t)clen;
+        best_flags = VDS_PATCH_LZ4;
+        best_data = a->patch_comp;
     }
-    if (data_len + 12 > PATCH_MAX_WIRE)
+
+    /* Candidate B: 16-colour palette + 4-bit indices (text/UI regions). */
+    uint8_t palbuf[VDS_PALETTE_BYTES];
+    size_t idx_cap = (npix + 1) / 2;
+    bool pal_lz4 = false;
+    size_t pal_payload = 0;
+    if (ensure_buf(&a->pal_idx, &a->pal_idx_cap, idx_cap)) {
+        int packed = vds_palette_pack(dst, npix, palbuf, a->pal_idx, a->pal_idx_cap);
+        if (packed > 0) {
+            int pbound = LZ4_compressBound(packed);
+            if (ensure_buf(&a->pal_comp, &a->pal_comp_cap, (size_t)pbound)) {
+                int pclen = LZ4_compress_default((const char *)a->pal_idx, (char *)a->pal_comp, packed, pbound);
+                if (pclen > 0 && (size_t)pclen < (size_t)packed) {
+                    pal_lz4 = true;
+                    pal_payload = (size_t)pclen;
+                } else {
+                    pal_payload = (size_t)packed;
+                }
+                if (VDS_PALETTE_BYTES + pal_payload < best_len) {
+                    best_len = VDS_PALETTE_BYTES + pal_payload;
+                    best_flags = VDS_PATCH_PALETTE | (pal_lz4 ? VDS_PATCH_LZ4 : 0);
+                    best_data = NULL; /* assembled below */
+                }
+            }
+        }
+    }
+
+    if (best_len + 12 > PATCH_MAX_WIRE)
         return false;
-    size_t total = 12 + data_len;
+    size_t total = 12 + best_len;
     if (!ensure_buf(&a->patch_wire, &a->patch_wire_cap, total))
         return false;
     wr16(a->patch_wire + 0, (uint16_t)x);
@@ -2144,16 +2177,20 @@ static bool capture_patch(agent_t *a, bool *out_lz4, size_t *out_len)
     wr16(a->patch_wire + 4, (uint16_t)w);
     wr16(a->patch_wire + 6, (uint16_t)h);
     wr32(a->patch_wire + 8, (uint32_t)raw_len);
-    memcpy(a->patch_wire + 12, data, data_len);
-    *out_lz4 = use_lz4;
+    if (best_data) {
+        memcpy(a->patch_wire + 12, best_data, best_len);
+    } else {
+        memcpy(a->patch_wire + 12, palbuf, VDS_PALETTE_BYTES);
+        memcpy(a->patch_wire + 12 + VDS_PALETTE_BYTES, pal_lz4 ? a->pal_comp : a->pal_idx, pal_payload);
+    }
+    *out_flags = best_flags;
     *out_len = total;
     a->stat_patch_s += mono_sec() - t0;
     return true;
 }
 
-static bool broadcast_patch(agent_t *a, bool lz4, const uint8_t *payload, size_t len)
+static bool broadcast_patch(agent_t *a, uint8_t flags, const uint8_t *payload, size_t len)
 {
-    uint8_t flags = (uint8_t)(lz4 ? VDS_PATCH_LZ4 : 0);
     uint32_t seq = ++a->patch_seq;
     bool sent = false;
     for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -2242,8 +2279,12 @@ static void agent_cleanup(agent_t *a)
     free(a->patch_rgba);
     free(a->patch_comp);
     free(a->patch_wire);
+    free(a->pal_idx);
+    free(a->pal_comp);
     a->patch_rgba = a->patch_comp = a->patch_wire = NULL;
     a->patch_rgba_cap = a->patch_comp_cap = a->patch_wire_cap = 0;
+    a->pal_idx = a->pal_comp = NULL;
+    a->pal_idx_cap = a->pal_comp_cap = 0;
     if (a->kmap) {
         XFree(a->kmap);
         a->kmap = NULL;
@@ -2497,13 +2538,18 @@ int main(int argc, char **argv)
             }
 
             bool handled = false;
+            if (getenv("VDESK_DEBUG_PATCH") && a->dirty)
+                logmsg("dbg dirty vm=%d small=%d area=%llu bbox=%llu valid=%d allowed=%d slot=%d streak=%d",
+                       (int)a->video_mode, (int)small_damage, (unsigned long long)a->dmg_area,
+                       (unsigned long long)bbox_px, (int)a->dmg_valid, (int)patch_allowed,
+                       (int)slot_due, a->small_streak);
             /* 1) Hybrid Smart patch fast path: small damage, no keyframe needed,
              *    not inside an active H.264 motion burst. */
             if (a->dirty && !a->video_mode && patch_allowed && slot_due) {
-                bool lz4 = false;
+                uint8_t pflags = 0;
                 size_t plen = 0;
-                if (capture_patch(a, &lz4, &plen)) {
-                    broadcast_patch(a, lz4, a->patch_wire, plen);
+                if (capture_patch(a, &pflags, &plen)) {
+                    broadcast_patch(a, pflags, a->patch_wire, plen);
                     reset_damage(a);
                     a->small_streak = 0;
                     a->patch_fail_hold = 0.0;
