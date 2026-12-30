@@ -22,6 +22,7 @@ BACKUP_NAME="${BACKUP_NAME:-default}"
 BACKUP_INTERVAL="${BACKUP_INTERVAL:-43200}"
 BACKUP_KEEP="${BACKUP_KEEP:-1}"
 BACKUP_INITIAL_DELAY="${BACKUP_INITIAL_DELAY:-300}"
+BACKUP_ENABLED="${BACKUP_ENABLED:-true}"
 
 REMOTE_ARCHIVE="${BACKUP_NAME}.tar.zst"
 export BACKUP_IMAGE_VERSION="$(cat /system-init/.image_version 2>/dev/null || echo unknown)"
@@ -146,6 +147,10 @@ changed_since_last_backup() {
 }
 
 do_backup() {
+  if [ "${BACKUP_ENABLED}" != "true" ]; then
+    echo "$LOG_TAG Backup disabled (BACKUP_ENABLED=${BACKUP_ENABLED}); skipping."
+    return 0
+  fi
   if ! is_configured; then
     echo "$LOG_TAG No Telegram credentials configured; skipping backup."
     return 0
@@ -246,6 +251,10 @@ do_backup() {
 }
 
 do_daemon() {
+  if [ "${BACKUP_ENABLED}" != "true" ]; then
+    echo "$LOG_TAG Backup disabled (BACKUP_ENABLED=${BACKUP_ENABLED}); daemon exiting."
+    return 0
+  fi
   echo "$LOG_TAG Daemon started (interval: ${BACKUP_INTERVAL}s, initial delay: ${BACKUP_INITIAL_DELAY}s, chat: ${TELEGRAM_CHAT}, archive: ${REMOTE_ARCHIVE})."
   sleep "$BACKUP_INITIAL_DELAY"
   do_backup || true
@@ -259,6 +268,7 @@ do_status() {
   echo "Target chat    : ${TELEGRAM_CHAT}"
   echo "Archive name   : ${REMOTE_ARCHIVE}"
   echo "Backup interval: ${BACKUP_INTERVAL}s"
+  echo "Backup enabled : ${BACKUP_ENABLED}"
   echo "Backups kept   : ${BACKUP_KEEP}"
   if [ -n "${TELEGRAM_TEST_DIR:-}" ]; then
     echo "Credentials    : local test dir (${TELEGRAM_TEST_DIR})"

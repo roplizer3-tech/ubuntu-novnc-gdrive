@@ -4,6 +4,11 @@ set -u
 [ -f /run/secrets/runtime.env ] && . /run/secrets/runtime.env
 [ -f /run/secrets/tailscale.env ] && . /run/secrets/tailscale.env
 
+if [ ! -x /system-init/bin/tailscaled ]; then
+  echo "[tailscale] tailscaled binary not present in this image; staying in standby."
+  exec sleep infinity
+fi
+
 PORT="${PORT:-6080}"
 STATE_FILE="/var/lib/tailscale/tailscaled.state"
 SOCK_FILE="/var/run/tailscale/tailscaled.sock"

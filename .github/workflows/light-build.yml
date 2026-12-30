@@ -1,0 +1,60 @@
+name: light image (Debian 13) build + smoke
+
+on:
+  push:
+    branches: [ "v7-light" ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/local/share/powershell /usr/share/swift \
+            /usr/lib/jvm /usr/local/lib/node_modules /opt/google/chrome 2>/dev/null || true
+          docker system prune -af || true
+          df -h /
+
+      - name: Build light image
+        run: |
+          docker build -f Dockerfile.light -t vdesk-light:ci .
+          docker images vdesk-light:ci --format 'light image size: {{.Size}}'
+
+      - name: Boot + smoke test
+        run: |
+          set -euo pipefail
+          docker run -d --name ci-light --memory=2048m --cpus=2 \
+            -e VNC_PASSWORD=citestpass vdesk-light:ci
+          trap 'docker logs ci-light 2>/dev/null | tail -40 || true' ERR
+          READY=0
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/ || true)
+            if [ "$code" = "302" ]; then READY=1; break; fi
+            sleep 2
+          done
+          if [ "$READY" != "1" ]; then
+            echo "ERROR: light image did not answer 302 in time"
+            docker logs ci-light | tail -40
+            exit 1
+          fi
+          docker exec ci-light bash -c '
+            set -e
+            [ "$(cat /system-init/.image_version)" = "v7.0.0-light" ]
+            for svc in vdesk gateway-nginx desktop-auth port-gateway; do
+              systemctl is-active "$svc.service" | grep -q active
+            done
+            pgrep -x Xvfb
+            pgrep -x vdesk-agent
+            pgrep -x xfwm4
+            pgrep -x xfce4-panel
+            curl -sf http://127.0.0.1:6090/healthz | grep -q "\"ok\":true"
+            systemctl is-enabled telegram-backup.service >/dev/null 2>&1 && exit 1 || true
+            echo LIGHT_SMOKE_OK
+          '
+          docker exec ci-light bash -c 'grep -c "BACKUP_ENABLED=false" /run/secrets/telegram.env'
+          docker logs ci-light | tail -20

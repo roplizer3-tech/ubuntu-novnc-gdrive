@@ -21,6 +21,7 @@ BACKUP_NAME='${BACKUP_NAME:-default}'
 BACKUP_INTERVAL='${BACKUP_INTERVAL:-43200}'
 BACKUP_KEEP='${BACKUP_KEEP:-1}'
 BACKUP_PART_BYTES='${BACKUP_PART_BYTES:-}'
+BACKUP_ENABLED='${BACKUP_ENABLED:-true}'
 EOF
 chmod 600 /run/secrets/telegram.env
 if [ -z "${TELEGRAM_API_ID:-}" ] || [ -z "${TELEGRAM_API_HASH:-}" ] || [ -z "${TELEGRAM_SESSION:-}" ]; then
@@ -345,10 +346,15 @@ mkdir -p /etc/systemd/system/multi-user.target.wants
 # Repair stale units/files from older snapshots (KasmVNC/TigerVNC/noVNC units,
 # legacy nginx/e2scrub units) and refresh the linker cache for new libraries.
 /system-init/scripts/fix-desktop-runtime.sh
+BACKUP_ENABLED_EFFECTIVE="${BACKUP_ENABLED:-true}"
 for unit in /system-init/units/*.service; do
   base="$(basename "$unit")"
   # Core units are managed by the image; always refresh them on boot.
   cp -af "$unit" "/etc/systemd/system/${base}"
+  if [ "$base" = "telegram-backup.service" ] && [ "$BACKUP_ENABLED_EFFECTIVE" != "true" ]; then
+    /system-init/bin/systemctl disable "$base" >/dev/null 2>&1 || true
+    continue
+  fi
   /system-init/bin/systemctl enable "$base" >/dev/null 2>&1 || true
 done
 
@@ -356,7 +362,13 @@ done
 echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
 sleep 1
-/system-init/bin/systemctl start vdesk.service desktop-auth.service port-gateway.service gateway-nginx.service tailscale.service telegram-backup.service
+START_UNITS="vdesk.service desktop-auth.service port-gateway.service gateway-nginx.service tailscale.service"
+if [ "$BACKUP_ENABLED_EFFECTIVE" = "true" ]; then
+  START_UNITS="$START_UNITS telegram-backup.service"
+else
+  echo "[entrypoint] BACKUP_ENABLED=${BACKUP_ENABLED_EFFECTIVE}: telegram-backup.service will not start."
+fi
+/system-init/bin/systemctl start $START_UNITS
 
 # Start any additional user-enabled system units
 for want in /etc/systemd/system/multi-user.target.wants/*.service; do
@@ -384,7 +396,9 @@ cleanup() {
   if [ -n "${WATCHDOG_PID:-}" ]; then
     kill "$WATCHDOG_PID" 2>/dev/null || true
   fi
-  /system-init/scripts/telegram-persist.sh backup || true
+  if [ "${BACKUP_ENABLED_EFFECTIVE:-true}" = "true" ]; then
+    /system-init/scripts/telegram-persist.sh backup || true
+  fi
   /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service desktop-auth.service vdesk.service telegram-backup.service cproc-sync.service || true
   exit 0
 }
