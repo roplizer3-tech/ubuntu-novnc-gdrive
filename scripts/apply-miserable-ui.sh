@@ -33,12 +33,17 @@ case "${1:-settings}" in
     ;;
 
   settings)
-    xfconf-query -c xsettings -p /Net/ThemeName -s "Lavanda-Dark-Compact-Tokyonight" 2>/dev/null || true
-    xfconf-query -c xsettings -p /Net/IconThemeName -s "Fluent-dark" 2>/dev/null || true
-    xfconf-query -c xfwm4 -p /general/theme -s "cirkles" 2>/dev/null || true
-    xfconf-query -c xsettings -p /Gtk/FontName -s "Overpass 10" 2>/dev/null || true
-    xfconf-query -c xsettings -p /Gtk/MonospaceFontName -s "JetBrains Mono 10" 2>/dev/null || true
-    xfconf-query -c xfce4-panel -p /panels/dark-mode -n -t bool -s true 2>/dev/null || true
+    set_prop() {
+      # create the property when it does not exist yet, otherwise update it
+      xfconf-query -c "$1" -p "$2" -n -t "$3" -s "$4" 2>/dev/null \
+        || xfconf-query -c "$1" -p "$2" -s "$4" 2>/dev/null || true
+    }
+    set_prop xsettings /Net/ThemeName string "Lavanda-Dark-Compact-Tokyonight"
+    set_prop xsettings /Net/IconThemeName string "Fluent-dark"
+    set_prop xfwm4 /general/theme string "cirkles"
+    set_prop xsettings /Gtk/FontName string "Overpass 10"
+    set_prop xsettings /Gtk/MonospaceFontName string "JetBrains Mono 10"
+    set_prop xfce4-panel /panels/dark-mode bool true
     ;;
 
   *)
