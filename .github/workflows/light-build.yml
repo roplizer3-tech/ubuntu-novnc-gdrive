@@ -60,7 +60,7 @@ jobs:
             systemctl is-enabled telegram-backup.service >/dev/null 2>&1 && exit 1 || true
             echo LIGHT_SMOKE_OK
           '
-          docker exec ci-light bash -c 'grep -c "BACKUP_ENABLED=false" /run/secrets/telegram.env'
+          docker exec ci-light bash -c 'grep -q "^BACKUP_ENABLED=.false.$" /run/secrets/telegram.env'
           docker logs ci-light | tail -20
 
       - name: Log in to GitHub Container Registry
