@@ -129,7 +129,7 @@ do_backup() {
     printf '%s\n' "v2-full" > "${META_DIR}/.backup_format"
     local paths=()
     local d
-    for d in usr root home opt etc srv boot media mnt var/lib var/log var/spool var/local var/opt var/mail; do
+    for d in usr root home opt etc srv boot var/lib var/log var/spool var/local var/opt var/mail; do
       if [ -e "/$d" ]; then
         paths+=("./$d")
       fi

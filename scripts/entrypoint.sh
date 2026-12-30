@@ -120,8 +120,6 @@ if [ -f /persist/.backup_format ] && [ "$(cat /persist/.backup_format 2>/dev/nul
     "/var/mail"
     "/srv"
     "/boot"
-    "/media"
-    "/mnt"
   )
 else
   # Backward-compatible layout for pre-v2 archives (only selected /var/lib subdirs).
