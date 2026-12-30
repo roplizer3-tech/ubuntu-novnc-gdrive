@@ -30,6 +30,34 @@ case "${1:-settings}" in
     # Themes, icons and fonts are installed system-wide by the image build
     # (/usr/share/themes, /usr/share/icons, /usr/local/share/fonts), so only
     # the small config files are copied here at boot.
+
+    # xfconf channels written directly: xfconf-query inside the session is not
+    # always able to create new properties, and these must exist before the
+    # session starts.
+    xfdir="$ROOT/.config/xfce4/xfconf/xfce-perchannel-xml"
+    mkdir -p "$xfdir"
+    cat > "$xfdir/xsettings.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="ThemeName" type="string" value="Lavanda-Dark-Compact-Tokyonight"/>
+    <property name="IconThemeName" type="string" value="Fluent-dark"/>
+  </property>
+  <property name="Gtk" type="empty">
+    <property name="FontName" type="string" value="Overpass 10"/>
+    <property name="MonospaceFontName" type="string" value="JetBrains Mono 10"/>
+  </property>
+</channel>
+XML
+    cat > "$xfdir/xfwm4.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="theme" type="string" value="cirkles"/>
+    <property name="use_compositing" type="bool" value="false"/>
+  </property>
+</channel>
+XML
     ;;
 
   settings)

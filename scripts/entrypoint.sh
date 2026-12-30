@@ -358,6 +358,12 @@ for unit in /system-init/units/*.service; do
   /system-init/bin/systemctl enable "$base" >/dev/null 2>&1 || true
 done
 
+# 6b. Apply the Miserable_Xfce look (config files + xfconf channels) before the
+# session starts, so xfconfd loads the theme settings on first run.
+if [ -x /system-init/scripts/apply-miserable-ui.sh ]; then
+  /system-init/scripts/apply-miserable-ui.sh files >/dev/null 2>&1 || true
+fi
+
 # 7. Start services via simulated systemd
 echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
