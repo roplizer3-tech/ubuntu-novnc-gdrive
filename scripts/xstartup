@@ -127,5 +127,17 @@ exec dbus-launch --exit-with-session bash -c '
     done
   fi
 
+  # Miserable_Xfce look: theme files, xfconf settings, compositor, perf guard.
+  if [ -x /system-init/scripts/apply-miserable-ui.sh ]; then
+    /system-init/scripts/apply-miserable-ui.sh files >/dev/null 2>&1 || true
+    /system-init/scripts/apply-miserable-ui.sh settings >/dev/null 2>&1 || true
+  fi
+  if command -v picom >/dev/null 2>&1 && [ -f /root/.config/picom.conf ]; then
+    picom --config /root/.config/picom.conf >/dev/null 2>&1 &
+  fi
+  if [ -f /system-init/scripts/ui-guard.py ]; then
+    python3 /system-init/scripts/ui-guard.py >/dev/null 2>&1 &
+  fi
+
   exec startxfce4
 '

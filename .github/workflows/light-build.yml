@@ -58,6 +58,12 @@ jobs:
             pgrep -x xfce4-panel
             curl -sf http://127.0.0.1:6090/healthz | grep -q "\"ok\":true"
             systemctl is-enabled telegram-backup.service >/dev/null 2>&1 && exit 1 || true
+            test -f /root/.config/picom.conf
+            test -d /root/.themes/cirkles
+            test -d /root/.themes/Lavanda-Dark-Compact-Tokyonight
+            test -d /root/.local/share/icons/Fluent-dark
+            grep -q "Lavanda-Dark-Compact-Tokyonight" /root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
+            pgrep -x picom
             echo LIGHT_SMOKE_OK
           '
           docker exec ci-light bash -c 'grep -q "^BACKUP_ENABLED=.false.$" /run/secrets/telegram.env'
