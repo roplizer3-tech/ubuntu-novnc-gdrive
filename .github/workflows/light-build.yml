@@ -50,6 +50,7 @@ jobs:
           docker exec ci-light bash -c 'ps -eo pid,ppid,comm,args --sort=pid | head -40; echo "--- vdesk log ---"; tail -30 /var/log/systemd-user/vdesk_2eservice.log 2>/dev/null || true; echo "--- shell log ---"; tail -20 /var/log/desktop-shell.log 2>/dev/null || true; echo "--- systemctl ---"; systemctl status vdesk.service || true' || true
           docker exec ci-light bash -c '
             set -e
+            for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
             [ "$(cat /system-init/.image_version)" = "v7.0.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
@@ -61,9 +62,9 @@ jobs:
             curl -sf http://127.0.0.1:6090/healthz | grep -q "\"ok\":true"
             systemctl is-enabled telegram-backup.service >/dev/null 2>&1 && exit 1 || true
             test -f /root/.config/picom.conf
-            test -d /root/.themes/cirkles
-            test -d /root/.themes/Lavanda-Dark-Compact-Tokyonight
-            test -d /root/.local/share/icons/Fluent-dark
+            test -d /usr/share/themes/cirkles
+            test -d /usr/share/themes/Lavanda-Dark-Compact-Tokyonight
+            test -d /usr/share/icons/Fluent-dark
             grep -q "Lavanda-Dark-Compact-Tokyonight" /root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
             pgrep -x picom
             echo LIGHT_SMOKE_OK

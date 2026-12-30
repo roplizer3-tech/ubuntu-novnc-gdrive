@@ -102,13 +102,15 @@ RUN set -eux; \
     cp -a /tmp/mx/home/.config/gtk-4.0 /system-init/ui/miserable/; \
     cp -a /tmp/mx/home/.config/Kvantum /system-init/ui/miserable/; \
     cp -a /tmp/mx/home/.config/rofi /system-init/ui/miserable/; \
-    cp -a /tmp/mx/home/.themes/Lavanda-Dark-Compact-Tokyonight /system-init/ui/miserable/themes/; \
-    cp -a /tmp/mx/home/.themes/cirkles /system-init/ui/miserable/themes/; \
-    cp -a /tmp/mx/home/.local/share/icons/Fluent-dark /system-init/ui/miserable/icons/; \
-    cp -a /tmp/mx/home/.local/share/fonts/. /system-init/ui/miserable/fonts/; \
     cp /ctx/ui/miserable/picom.conf /system-init/ui/miserable/picom.conf; \
+    mkdir -p /usr/share/themes /usr/share/icons /usr/local/share/fonts; \
+    cp -a /tmp/mx/home/.themes/Lavanda-Dark-Compact-Tokyonight /usr/share/themes/; \
+    cp -a /tmp/mx/home/.themes/cirkles /usr/share/themes/; \
+    cp -a /tmp/mx/home/.local/share/icons/Fluent-dark /usr/share/icons/; \
+    cp -a /tmp/mx/home/.local/share/fonts/. /usr/local/share/fonts/; \
+    fc-cache -f >/dev/null 2>&1 || true; \
     rm -rf /tmp/mx /tmp/mx.tar.gz; \
-    du -sh /system-init/ui/miserable
+    du -sh /system-init/ui/miserable /usr/share/themes /usr/share/icons/Fluent-dark
 
 RUN set -eux; \
     mkdir -p /system-init/bin /system-init/lib /system-init/scripts /system-init/units /system-init/gateway /system-init/config/auth /system-init/vdesk; \

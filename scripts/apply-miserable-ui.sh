@@ -27,24 +27,9 @@ case "${1:-settings}" in
       cp -f "$SRC/picom.conf" "$ROOT/.config/picom.conf"
     fi
 
-    for d in "$SRC"/themes/*; do
-      [ -d "$d" ] || continue
-      name="$(basename "$d")"
-      rm -rf "$ROOT/.themes/$name"
-      cp -a "$d" "$ROOT/.themes/$name"
-    done
-
-    for d in "$SRC"/icons/*; do
-      [ -d "$d" ] || continue
-      name="$(basename "$d")"
-      rm -rf "$ROOT/.local/share/icons/$name"
-      cp -a "$d" "$ROOT/.local/share/icons/$name"
-    done
-
-    if [ -d "$SRC/fonts" ]; then
-      cp -a "$SRC/fonts/." "$ROOT/.local/share/fonts/" 2>/dev/null || true
-    fi
-    command -v fc-cache >/dev/null 2>&1 && fc-cache -f >/dev/null 2>&1 || true
+    # Themes, icons and fonts are installed system-wide by the image build
+    # (/usr/share/themes, /usr/share/icons, /usr/local/share/fonts), so only
+    # the small config files are copied here at boot.
     ;;
 
   settings)
