@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   build-and-smoke:
     runs-on: ubuntu-24.04
@@ -29,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run -d --name ci-light --memory=2048m --cpus=2 \
-            -e VNC_PASSWORD=citestpass vdesk-light:ci
+            -p 6080:6080 -e VNC_PASSWORD=citestpass vdesk-light:ci
           trap 'docker logs ci-light 2>/dev/null | tail -40 || true' ERR
           READY=0
           for i in $(seq 1 90); do
@@ -58,3 +62,20 @@ jobs:
           '
           docker exec ci-light bash -c 'grep -c "BACKUP_ENABLED=false" /run/secrets/telegram.env'
           docker logs ci-light | tail -20
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push light image to GHCR
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.light
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/ubuntu-novnc-gdrive:light
