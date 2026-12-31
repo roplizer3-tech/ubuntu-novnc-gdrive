@@ -60,6 +60,15 @@ KEEP_ENV = (
 # helpers
 # ---------------------------------------------------------------------------
 
+def log(message: str) -> None:
+    try:
+        os.makedirs(SESSION_DIR, exist_ok=True)
+        with open(os.path.join(SESSION_DIR, "session-keeper.log"), "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+
+
 def _env(display: str | None = None) -> dict:
     env = dict(os.environ)
     env["DISPLAY"] = display or os.environ.get("DISPLAY", DISPLAY)
@@ -383,9 +392,13 @@ def apply_geometry(pid: int, entry: dict, timeout: float = 12.0) -> bool:
 def restore(display: str | None = None) -> int:
     data = load_snapshot()
     if not data:
+        log("restore: no snapshot")
         return 0
+    log(f"restore: waiting for WM (display={os.environ.get('DISPLAY', DISPLAY)})")
     if not wait_for_wm(90.0):
+        log("restore: window manager did not appear")
         return 1
+    log("restore: window manager ready")
 
     # 1) restart services that were running but not enabled
     for item in data.get("units", []):
@@ -394,6 +407,7 @@ def restore(display: str | None = None) -> int:
         if not unit:
             continue
         if not unit_is_active(unit, user_mode):
+            log(f"restore: starting unit {unit} (user={user_mode})")
             start_unit(unit, user_mode)
 
     # 2) relaunch user applications (skipping anything already running)
@@ -425,9 +439,11 @@ def restore(display: str | None = None) -> int:
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True,
             )
-        except OSError:
+        except OSError as exc:
+            log(f"restore: launch failed {' '.join(cmd)}: {exc}")
             continue
-        apply_geometry(proc.pid, entry, timeout=GEOMETRY_TIMEOUT)
+        ok = apply_geometry(proc.pid, entry, timeout=GEOMETRY_TIMEOUT)
+        log(f"restore: launched {' '.join(cmd)} pid={proc.pid} geometry={'ok' if ok else 'timeout'}")
     return 0
 
 

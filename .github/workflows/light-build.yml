@@ -172,6 +172,14 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 45); do pgrep -x xfce4-terminal >/dev/null && break; sleep 2; done
+            if ! pgrep -x xfce4-terminal >/dev/null; then
+              echo "ERROR: terminal was not restored"
+              echo "--- session.json ---"; cat /persist/session/session.json || true
+              echo "--- session-keeper.log ---"; cat /persist/session/session-keeper.log || true
+              echo "--- processes ---"; ps -eo pid,ppid,comm,args | grep -E "session-keeper|xfce4-terminal|xfce4-session|xfwm4" | grep -v grep || true
+              echo "--- wmctrl ---"; DISPLAY=:1 wmctrl -l -G -p || true
+              exit 1
+            fi
             pgrep -x xfce4-terminal
             DISPLAY=:1 python3 /system-init/scripts/session-keeper.py --status || true
             echo SESSION_RESTORE_OK
