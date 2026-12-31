@@ -146,8 +146,8 @@ exec dbus-launch --exit-with-session bash -c '
   # restores them after a restart (browsers reopen their tabs via their own
   # session restore).
   if [ -f /system-init/scripts/session-keeper.py ]; then
-    python3 /system-init/scripts/session-keeper.py --daemon >/dev/null 2>&1 &
-    python3 /system-init/scripts/session-keeper.py --restore >/dev/null 2>&1 &
+    python3 /system-init/scripts/session-keeper.py --daemon >>/run/session-keeper.out 2>&1 &
+    python3 /system-init/scripts/session-keeper.py --restore >>/run/session-keeper.out 2>&1 &
   fi
 
   exec startxfce4

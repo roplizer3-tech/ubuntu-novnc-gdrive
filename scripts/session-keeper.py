@@ -32,6 +32,7 @@ DISPLAY = os.environ.get("DISPLAY", ":1")
 WMCTRL = os.environ.get("WMCTRL_BIN", "wmctrl")
 SYSTEMCTL = "/system-init/bin/systemctl"
 PIDFILE = "/run/session-keeper.pid"
+RESTORE_FLAG = "/run/session-restore-done"
 SNAPSHOT_INTERVAL = float(os.environ.get("SESSION_SNAPSHOT_INTERVAL", "5"))
 GEOMETRY_TIMEOUT = float(os.environ.get("SESSION_GEOMETRY_TIMEOUT", "12"))
 
@@ -390,6 +391,21 @@ def apply_geometry(pid: int, entry: dict, timeout: float = 12.0) -> bool:
 
 
 def restore(display: str | None = None) -> int:
+    try:
+        return _restore(display)
+    except Exception as exc:  # pragma: no cover - defensive
+        import traceback
+        log(f"restore: crashed: {exc}\n{traceback.format_exc()}")
+        return 1
+    finally:
+        try:
+            with open(RESTORE_FLAG, "w", encoding="utf-8") as fh:
+                fh.write(str(time.time()))
+        except OSError:
+            pass
+
+
+def _restore(display: str | None = None) -> int:
     data = load_snapshot()
     if not data:
         log("restore: no snapshot")
@@ -415,14 +431,18 @@ def restore(display: str | None = None) -> int:
     for entry in data.get("windows", []):
         cmd = build_restore_cmd(entry)
         if not cmd:
+            log(f"restore: empty cmdline for entry {entry.get('title')!r}")
             continue
         exe = cmd[0]
         if os.path.sep not in exe:
             if shutil.which(exe, path=env_base.get("PATH")) is None:
+                log(f"restore: executable not found in PATH: {exe} (PATH={env_base.get('PATH')})")
                 continue
         elif not os.path.exists(exe):
+            log(f"restore: executable missing: {exe}")
             continue
         if _is_running(cmd):
+            log(f"restore: already running: {' '.join(cmd)}")
             continue
         env = dict(env_base)
         for key, val in (entry.get("env") or {}).items():
@@ -482,6 +502,12 @@ def run_daemon() -> int:
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+
+    # Wait for --restore to finish (it runs at session start) so the first
+    # snapshot never overwrites the saved session with an empty window list.
+    deadline = time.time() + 90.0
+    while not stopping and not os.path.exists(RESTORE_FLAG) and time.time() < deadline:
+        time.sleep(0.2)
 
     while not stopping:
         try:

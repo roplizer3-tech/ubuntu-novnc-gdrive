@@ -155,6 +155,7 @@ jobs:
             DISPLAY=:1 python3 /system-init/scripts/session-keeper.py --snapshot
             test -f /persist/session/session.json
             grep -q "xfce4-terminal" /persist/session/session.json
+            cat /persist/session/session.json
             echo SESSION_SNAPSHOT_OK
           '
           docker restart ci-light
@@ -176,6 +177,7 @@ jobs:
               echo "ERROR: terminal was not restored"
               echo "--- session.json ---"; cat /persist/session/session.json || true
               echo "--- session-keeper.log ---"; cat /persist/session/session-keeper.log || true
+              echo "--- session-keeper.out ---"; cat /run/session-keeper.out || true
               echo "--- processes ---"; ps -eo pid,ppid,comm,args | grep -E "session-keeper|xfce4-terminal|xfce4-session|xfwm4" | grep -v grep || true
               echo "--- wmctrl ---"; DISPLAY=:1 wmctrl -l -G -p || true
               exit 1
