@@ -3,6 +3,24 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v7.2.0-light — Full-disk persistence on the /persist volume (delivered)
+
+- **Whole-tree persistence:** `/usr`, `/var`, `/tmp`, `/root`, `/home`, `/opt`, `/srv`, `/boot`, `/mnt`, `/media` are symlinks onto `/persist`, so packages, logs, caches, web roots, temp files and user data behave like a distro installed on a real disk. Legacy volumes (per-directory symlinks under `/var/lib`) are migrated non-destructively on first boot.
+- **`/etc` mirror:** `/etc` cannot be a symlink (the runtime bind-mounts `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf`), so `etc-persist.py` seeds `/persist/etc` once, overlays persisted values (with deletion tombstones) at every boot, and `etc-persist.service` (inotify) mirrors every live create/write/chmod/rename/delete atomically.
+- **`/tmp`:** contents persist across restarts; stale X11/ICE/font/XDG runtime files are cleaned at boot.
+- **CI:** runs the container with a real Docker volume and verifies files created in `/etc`, `/var/www`, `/var/cache`, `/var/tmp`, `/srv`, `/tmp`, `/usr/local`, `/opt`, `/root` survive `docker restart` (plus a deleted image file stays deleted); 7 new pytest cases for overlay/sync/daemon.
+- **UI:** Miserable_Xfce wallpapers bundled and applied through `xfce4-desktop.xml` + `xstartup`.
+
+## 0. v7.1.0-light — Tailscale bundled (delivered)
+
+- Static `tailscale`/`tailscaled` binaries installed in the light image; `tailscale.service` starts userspace-networking, mints an auth key from `TAILSCALE_API_KEY`, and configures Serve/Funnel as before. CI asserts the binaries exist and the unit is active.
+
+## 0. v7.0.0-light — Debian 13 slim base + Miserable_Xfce theme (delivered)
+
+- **Base:** Debian 13 (trixie) slim with Xfce 4.20 replaces Kali + `kali-linux-default`; image ~1.15 GB (381 MB compressed) and services start in ~3 s instead of ~15 min. `BACKUP_ENABLED=false` disables the Telegram backup daemon while keeping restore available.
+- **Theme:** Miserable_Xfce (Serenade, pinned commit) — Lavanda-Dark-Compact-Tokyonight GTK, cirkles xfwm4, Fluent-dark icons, Overpass/JetBrains Mono fonts, Kvantum/rofi configs, picom on `xrender` (no blur/fade) and `ui-guard.py` which drops picom under CPU pressure.
+- **VDS:** palette (≤16 colours) patch encoding with 4-bit indices (≈355× smaller for UI/text patches) in agent + client.
+
 ## 0. v6.1.0-hardening — Safe restore, verified backups, systemd + watchdog fixes, adaptive quality (delivered)
 
 - **Backup integrity:** every backup now uploads a small manifest document (`<name>.tar.zst.manifest.json`) as the last message of the group, holding `gid`, `parts`, `size`, `sha256`, `image`. Restore downloads the manifest first, checks part count/size and verifies the SHA-256 of the reassembled archive; a mismatch aborts with exit code `4` and leaves `/persist` untouched.
