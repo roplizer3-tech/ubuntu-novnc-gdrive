@@ -200,9 +200,14 @@ jobs:
       - name: Bridge test (clipboard + file sharing through Nginx auth)
         run: |
           set -euo pipefail
+          trap 'echo "--- container state ---"; docker ps -a || true; echo "--- nginx config ---"; docker exec ci-light nginx -t || true; echo "--- logs ---"; docker logs ci-light 2>&1 | tail -40 || true' ERR
           docker exec ci-light bash -c '
-            set -e
-            code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:6080/desk/bridge/healthz)
+            set -ex
+            for i in $(seq 1 20); do
+              code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:6080/desk/bridge/healthz || true)
+              [ "$code" = "302" ] && break
+              sleep 1
+            done
             test "$code" = "302"
             curl -s -c /tmp/cj -o /dev/null -X POST -d "password=citestpass&next=/desk/" http://127.0.0.1:6080/login
             curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/healthz | grep -q "\"ok\":true"
