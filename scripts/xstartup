@@ -48,10 +48,9 @@ fi
 # Keyboard layout: English (US) + Arabic (Alt+Shift toggle)
 setxkbmap -layout "us,ara" -option "grp:alt_shift_toggle" || true
 
-# Two-way clipboard sync between the X11 CLIPBOARD/PRIMARY selections
-# (vdesk clipboard bridge is planned for Phase 2).
-autocutsel -fork || true
-autocutsel -selection PRIMARY -fork || true
+# The vdesk agent owns the X11 CLIPBOARD/PRIMARY selections itself (it serves
+# SelectionRequest directly), so Ctrl+C/Ctrl+V in the browser sync both ways
+# without autocutsel fighting over selection ownership.
 
 # Fallback root background until xfdesktop paints the Kali wallpaper
 xsetroot -solid "#0b0b12" || true

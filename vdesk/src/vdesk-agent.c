@@ -21,6 +21,9 @@
  *   0x07 PATCH     [u16 x][u16 y][u16 w][u16 h][u32 raw_len] + w*h RGBA pixels
  *                  (raw, or LZ4 block when flags bit0 LZ4 is set); fast path for
  *                  small XDamage updates without touching the H.264 encoder
+ *   0x15 CLIPBOARD UTF-8 text of the X11 CLIPBOARD selection. Sent when another
+ *                  application copies something (flags=0, broadcast) or as a
+ *                  direct reply to CLIPBOARD_GET (flags=1, requester only).
  *
  * Client -> server types:
  *   0x10 HELLO     JSON {"proto":1,...}
@@ -28,8 +31,10 @@
  *                                 kind 2 button: [u8 button][u8 down][u16 x][u16 y]
  *                                 kind 3 key: [u8 down][u16 rsv][u32 keysym]
  *   0x12 KEYFRAME_REQ  empty
- *   0x13 SET_QUALITY   [u8 crf] (reserved; currently ignored)
+ *   0x13 SET_QUALITY   [u8 crf][u8 maxrate_mbps]
  *   0x14 PING      opaque 8-byte payload (echoed in PONG)
+ *   0x16 CLIPBOARD_SET UTF-8 text -> becomes the X11 CLIPBOARD + PRIMARY selection
+ *   0x17 CLIPBOARD_GET empty -> agent re-reads CLIPBOARD and replies with 0x15
  */
 
 #define _GNU_SOURCE
@@ -57,6 +62,7 @@
 #include <unistd.h>
 
 #include <X11/Xlib.h>
+#include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/XKBlib.h>
 #include <X11/keysym.h>
@@ -93,12 +99,15 @@ enum {
     VDS_ERROR = 0x05,
     VDS_CURSOR = 0x06,
     VDS_PATCH = 0x07,
+    VDS_CLIPBOARD = 0x15,
 
     VDS_HELLO = 0x10,
     VDS_INPUT = 0x11,
     VDS_KEYFRAME_REQ = 0x12,
     VDS_SET_QUALITY = 0x13,
     VDS_PING = 0x14,
+    VDS_CLIPBOARD_SET = 0x16,
+    VDS_CLIPBOARD_GET = 0x17,
 };
 
 #define VDS_HDR_SIZE 12
@@ -124,6 +133,9 @@ enum {
 #define HARD_LIMIT (4 * 1024 * 1024)
 #define MAX_CLIENT_MSG (256 * 1024)
 #define MAX_HTTP_HEADER 16384
+/* Clipboard text cap: must stay below MAX_CLIENT_MSG so a SET frame fits in one
+ * WebSocket message. 128 KiB of UTF-8 is a very large amount of text. */
+#define MAX_CLIPBOARD (128 * 1024)
 
 /* ---------------- logging / time ---------------- */
 
@@ -455,6 +467,24 @@ typedef struct {
     double cursor_sync_at;
     int cursor_x, cursor_y;
 
+    /* clipboard: the agent owns X11 CLIPBOARD/PRIMARY and serves requests, so
+     * copy/paste works natively in every X11 app without xclip round-trips. */
+    bool have_clip;          /* XFixes selection notifications available */
+    Window clip_win;         /* hidden owner/requestor window */
+    Atom atom_clipboard;
+    Atom atom_primary;
+    Atom atom_utf8;
+    Atom atom_targets;
+    Atom atom_text;
+    Atom atom_text_plain;
+    Atom atom_vdesk_prop;
+    char *clip_text;
+    size_t clip_len;
+    size_t clip_cap;
+    bool clip_owned_clip;
+    int clip_read_idx;       /* target index being converted, -1 = idle */
+    int clip_read_target;    /* client slot to answer, -1 = broadcast */
+
     /* keyboard layout map (core mapping: group 0, levels 0/1 per keycode) */
     KeySym *kmap;
     int kmap_per;
@@ -643,6 +673,159 @@ static void send_config(client_t *c)
     wr16(buf + 6, (uint16_t)a->avcc_len);
     memcpy(buf + 8, a->avcc, a->avcc_len);
     ws_send_vds(c, VDS_CONFIG, 0, 0, buf, 8 + a->avcc_len);
+}
+
+/* ---------------- clipboard (X11 CLIPBOARD/PRIMARY) ---------------- */
+
+/* Targets tried in order when reading a foreign selection. GTK/Qt/Chromium
+ * advertise UTF8_STRING; text/plain;charset=utf-8 is the ICCCM fallback and
+ * STRING the legacy Latin-1 one. */
+static const char *clip_target_names[3] = {
+    "UTF8_STRING", "text/plain;charset=utf-8", "STRING"
+};
+#define CLIP_TARGET_COUNT 3
+
+static void clip_send(agent_t *a, int only_client, uint8_t flags, const char *text, size_t len)
+{
+    (void)a;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready)
+            continue;
+        if (only_client >= 0 && i != only_client)
+            continue;
+        if (only_client < 0 && buf_pending(&c->out) > HIGH_WATER)
+            continue; /* slow client: never queue a clipboard behind video */
+        ws_send_vds(c, VDS_CLIPBOARD, flags, 0, text, len);
+    }
+}
+
+/* Become the owner of CLIPBOARD (and PRIMARY when asked) and keep the text so
+ * SelectionRequest can be answered for as long as we own it. */
+static bool clip_own(agent_t *a, const char *text, size_t len)
+{
+    if (len > MAX_CLIPBOARD)
+        len = MAX_CLIPBOARD;
+    if (len + 1 > a->clip_cap) {
+        size_t cap = len + 4096;
+        char *p = realloc(a->clip_text, cap);
+        if (!p)
+            return false;
+        a->clip_text = p;
+        a->clip_cap = cap;
+    }
+    if (len)
+        memcpy(a->clip_text, text, len);
+    a->clip_text[len] = 0;
+    a->clip_len = len;
+    if (!a->dpy || !a->clip_win || !a->atom_clipboard)
+        return false;
+    XSetSelectionOwner(a->dpy, a->atom_clipboard, a->clip_win, CurrentTime);
+    XSetSelectionOwner(a->dpy, a->atom_primary, a->clip_win, CurrentTime);
+    XFlush(a->dpy);
+    a->clip_owned_clip = (XGetSelectionOwner(a->dpy, a->atom_clipboard) == a->clip_win);
+    return a->clip_owned_clip;
+}
+
+static void clip_request(agent_t *a, int target_idx, int reply_client)
+{
+    if (!a->dpy || !a->clip_win || !a->atom_clipboard)
+        return;
+    if (target_idx < 0 || target_idx >= CLIP_TARGET_COUNT)
+        target_idx = 0;
+    a->clip_read_idx = target_idx;
+    a->clip_read_target = reply_client;
+    Atom target = XInternAtom(a->dpy, clip_target_names[target_idx], False);
+    XDeleteProperty(a->dpy, a->clip_win, a->atom_vdesk_prop);
+    XConvertSelection(a->dpy, a->atom_clipboard, target, a->atom_vdesk_prop, a->clip_win, CurrentTime);
+    XFlush(a->dpy);
+}
+
+/* Answer an application asking for the selection we own. */
+static void clip_serve_request(agent_t *a, XSelectionRequestEvent *req)
+{
+    XSelectionEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = SelectionNotify;
+    ev.display = req->display;
+    ev.requestor = req->requestor;
+    ev.selection = req->selection;
+    ev.target = req->target;
+    ev.time = req->time;
+    Atom prop = req->property != None ? req->property : req->target;
+    ev.property = prop;
+
+    bool ours = (req->selection == a->atom_clipboard) || (req->selection == a->atom_primary);
+    Atom type = None;
+    int format = 8;
+    const unsigned char *data = NULL;
+    unsigned long nitems = 0;
+    Atom targets[8];
+    unsigned long ntargets = 0;
+
+    if (!ours) {
+        ev.property = None;
+    } else if (req->target == a->atom_targets) {
+        targets[ntargets++] = a->atom_targets;
+        targets[ntargets++] = a->atom_utf8;
+        targets[ntargets++] = a->atom_text_plain;
+        targets[ntargets++] = a->atom_text;
+        targets[ntargets++] = XA_STRING;
+        type = XA_ATOM;
+        format = 32;
+        data = (const unsigned char *)targets;
+        nitems = ntargets;
+    } else if (req->target == a->atom_utf8 || req->target == a->atom_text_plain ||
+               req->target == a->atom_text || req->target == XA_STRING) {
+        type = req->target;
+        data = (const unsigned char *)(a->clip_text ? a->clip_text : "");
+        nitems = (unsigned long)a->clip_len;
+    } else {
+        ev.property = None;
+    }
+
+    if (ev.property != None && type != None) {
+        XChangeProperty(a->dpy, req->requestor, prop, type, format, PropModeReplace, data, (int)nitems);
+    } else {
+        ev.property = None;
+    }
+    XSendEvent(a->dpy, req->requestor, False, 0, (XEvent *)&ev);
+    XFlush(a->dpy);
+}
+
+static void clip_handle_notify(agent_t *a, XSelectionEvent *ev)
+{
+    if (ev->requestor != a->clip_win || ev->selection != a->atom_clipboard)
+        return;
+    if (ev->property == None) {
+        /* Owner refused this target: fall back to the next encoding. */
+        if (a->clip_read_idx >= 0 && a->clip_read_idx + 1 < CLIP_TARGET_COUNT) {
+            clip_request(a, a->clip_read_idx + 1, a->clip_read_target);
+        } else {
+            a->clip_read_idx = -1;
+        }
+        return;
+    }
+    Atom actual_type = None;
+    int actual_format = 0;
+    unsigned long nitems = 0, bytes_after = 0;
+    unsigned char *prop = NULL;
+    int rc = XGetWindowProperty(a->dpy, a->clip_win, a->atom_vdesk_prop, 0,
+                                (long)(MAX_CLIPBOARD / 4 + 16), True, AnyPropertyType, &actual_type,
+                                &actual_format, &nitems, &bytes_after, &prop);
+    if (rc == Success && prop) {
+        size_t len = actual_format == 8 ? (size_t)nitems : 0;
+        if (len > MAX_CLIPBOARD)
+            len = MAX_CLIPBOARD;
+        if (len > 0) {
+            int target = a->clip_read_target;
+            /* flags=1 marks a direct reply to CLIPBOARD_GET (a broadcast is
+             * flags=0); the client mirrors both. */
+            clip_send(a, target, target >= 0 ? 1 : 0, (const char *)prop, len);
+        }
+        XFree(prop);
+    }
+    a->clip_read_idx = -1;
 }
 
 /* ---------------- HTTP request handling ---------------- */
@@ -938,6 +1121,26 @@ static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
     case VDS_PING:
         ws_send_vds(c, VDS_PONG, 0, seq, body, len);
         break;
+    case VDS_CLIPBOARD_SET:
+        if (c->ready && len > 0) {
+            size_t nclip = len > MAX_CLIPBOARD ? MAX_CLIPBOARD : len;
+            if (clip_own(&g_agent, (const char *)body, nclip)) {
+                /* Mirror to every other connected client (multi-tab sync). */
+                for (int i = 0; i < MAX_CLIENTS; i++) {
+                    client_t *o = &g_clients[i];
+                    if (o == c || o->state != C_WS || !o->ready)
+                        continue;
+                    if (buf_pending(&o->out) > HIGH_WATER)
+                        continue;
+                    ws_send_vds(o, VDS_CLIPBOARD, 0, 0, body, nclip);
+                }
+            }
+        }
+        break;
+    case VDS_CLIPBOARD_GET:
+        if (c->ready)
+            clip_request(&g_agent, 0, (int)(c - g_clients));
+        break;
     default:
         break;
     }
@@ -1131,6 +1334,7 @@ static void accept_clients(void)
             fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
         client_t *c = &g_clients[slot];
         memset(c, 0, sizeof *c);
         c->fd = fd;
@@ -1248,11 +1452,28 @@ static bool x_init(agent_t *a, const char *display_name)
     if (!a->have_damage)
         logmsg("XDamage unavailable; falling back to continuous capture");
 
+    /* Clipboard window: owns CLIPBOARD/PRIMARY and receives SelectionRequest,
+     * SelectionNotify and SelectionClear. Never mapped, so it paints nothing. */
+    a->clip_win = XCreateSimpleWindow(a->dpy, a->root, 0, 0, 1, 1, 0, 0, 0);
+    a->atom_clipboard = XInternAtom(a->dpy, "CLIPBOARD", False);
+    a->atom_primary = XInternAtom(a->dpy, "PRIMARY", False);
+    a->atom_utf8 = XInternAtom(a->dpy, "UTF8_STRING", False);
+    a->atom_targets = XInternAtom(a->dpy, "TARGETS", False);
+    a->atom_text = XInternAtom(a->dpy, "TEXT", False);
+    a->atom_text_plain = XInternAtom(a->dpy, "text/plain;charset=utf-8", False);
+    a->atom_vdesk_prop = XInternAtom(a->dpy, "VDESK_CLIPBOARD", False);
+    a->clip_read_idx = -1;
+    a->clip_read_target = -1;
+
     if (XFixesQueryExtension(a->dpy, &a->fixes_ev_base, &err_base)) {
         int maj = 0, min = 0;
         if (XFixesQueryVersion(a->dpy, &maj, &min) && maj >= 2) {
             XFixesSelectCursorInput(a->dpy, a->root, XFixesDisplayCursorNotifyMask);
+            if (a->clip_win != None)
+                XFixesSelectSelectionInput(a->dpy, a->clip_win, a->atom_clipboard,
+                                           XFixesSetSelectionOwnerNotifyMask);
             a->have_fixes = true;
+            a->have_clip = a->clip_win != None;
             a->cursor_dirty = true;
         }
     }
@@ -1260,7 +1481,8 @@ static bool x_init(agent_t *a, const char *display_name)
         logmsg("XFixes cursor images unavailable; client falls back to its local pointer");
 
     XSync(a->dpy, False);
-    logmsg("X extensions: DAMAGE=%s XFIXES=%s", a->have_damage ? "yes" : "no", a->have_fixes ? "yes" : "no");
+    logmsg("X extensions: DAMAGE=%s XFIXES=%s CLIPBOARD=%s", a->have_damage ? "yes" : "no",
+           a->have_fixes ? "yes" : "no", a->have_clip ? "yes" : "no");
     a->cursor_x = -1;
     a->cursor_y = -1;
     return true;
@@ -1329,6 +1551,20 @@ static void x_handle_events(agent_t *a)
             saw_damage = true;
         } else if (a->have_fixes && ev.type == a->fixes_ev_base + XFixesCursorNotify) {
             a->cursor_dirty = true;
+        } else if (ev.type == SelectionRequest) {
+            clip_serve_request(a, &ev.xselectionrequest);
+        } else if (ev.type == SelectionNotify) {
+            clip_handle_notify(a, &ev.xselection);
+        } else if (ev.type == SelectionClear) {
+            if (ev.xselectionclear.selection == a->atom_clipboard)
+                a->clip_owned_clip = false;
+        } else if (a->have_clip && ev.type == a->fixes_ev_base + XFixesSelectionNotify) {
+            XFixesSelectionNotifyEvent *se = (XFixesSelectionNotifyEvent *)&ev;
+            if (se->selection == a->atom_clipboard && se->owner != a->clip_win) {
+                /* Another application copied: pull the text and mirror it to
+                 * every connected browser so Ctrl+C reaches the local clipboard. */
+                clip_request(a, 0, -1);
+            }
         } else if (ev.type == MappingNotify) {
             XRefreshKeyboardMapping(&ev.xmapping);
             if (a->kmap) {
@@ -2289,9 +2525,17 @@ static void agent_cleanup(agent_t *a)
         XFree(a->kmap);
         a->kmap = NULL;
     }
+    free(a->clip_text);
+    a->clip_text = NULL;
+    a->clip_len = 0;
+    a->clip_cap = 0;
     if (a->dpy) {
         if (a->have_damage && a->damage)
             XDamageDestroy(a->dpy, a->damage);
+        if (a->clip_win != None) {
+            XDestroyWindow(a->dpy, a->clip_win);
+            a->clip_win = None;
+        }
         if (a->img) {
             if (a->use_shm && a->shm_attached) {
                 XShmDetach(a->dpy, &a->shminfo);

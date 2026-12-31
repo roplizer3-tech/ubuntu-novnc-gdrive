@@ -215,6 +215,7 @@ html, body {
 }
 
 .btn.icon-only { padding: 8px; }
+.btn.wide { width: 100%; justify-content: center; margin: 2px 0 10px; }
 
 .btn.danger {
   color: #ffc2cc;

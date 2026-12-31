@@ -42,9 +42,11 @@ def _x_env() -> dict:
 
 
 def clipboard_get() -> str:
+    # X11 target is "UTF8_STRING" (not the MIME charset name "UTF-8"): GTK/Qt
+    # apps only answer UTF8_STRING, so requesting "UTF-8" returns nothing.
     try:
         res = subprocess.run(
-            [XCLIP, "-selection", "clipboard", "-o", "-t", "UTF-8"],
+            [XCLIP, "-selection", "clipboard", "-o", "-t", "UTF8_STRING"],
             capture_output=True, timeout=2.0, env=_x_env(),
         )
         if res.returncode != 0:
@@ -58,8 +60,9 @@ def clipboard_set(text: str) -> bool:
     if len(text) > MAX_CLIPBOARD:
         return False
     try:
+        # Advertise UTF8_STRING so every X11 app can paste what we set.
         subprocess.run(
-            [XCLIP, "-selection", "clipboard", "-i", "-t", "UTF-8"],
+            [XCLIP, "-selection", "clipboard", "-i", "-t", "UTF8_STRING"],
             input=text.encode("utf-8"),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=3.0, env=_x_env(),

@@ -3,6 +3,15 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v7.5.0-light — Direct Ctrl+C / Ctrl+V clipboard over VDS, no clipboard panel, connection hardening (delivered)
+
+- **Clipboard is part of the VDS WebSocket protocol** (`0x15 CLIPBOARD` server→client, `0x16 CLIPBOARD_SET`, `0x17 CLIPBOARD_GET`): the agent owns the X11 `CLIPBOARD`/`PRIMARY` selections, serves `SelectionRequest`/`TARGETS` itself, and watches foreign copies through XFixes. No HTTP polling, no `xclip` subprocess, no `autocutsel` ownership fights (removed from `xstartup`).
+- **Direct copy/paste:** `Ctrl+V` (and `Ctrl+Shift+V`) reads the local clipboard through the browser `paste` event — no permission prompt — sends it to the agent and then the V keystroke; `Ctrl+C` / `Ctrl+Shift+C` sends the keystroke and stops the browser from overwriting the local clipboard with the page selection, while the agent mirrors every desktop copy back via XFixes (also when the same app re-asserts the selection). `Ctrl+C` in a terminal (SIGINT) therefore leaves the local clipboard untouched. Text over 128 KiB is trimmed on a UTF-8 boundary.
+- **UI:** the Clipboard panel and toolbar button are gone; the side panel has Files and Settings only, plus a **Reconnect now** button.
+- **Connection:** 3 s ping with a 10 s liveness watchdog (half-open sockets reconnect instead of hanging), jittered exponential backoff (300 ms → 4 s), delayed reconnect overlay (no flash on fast reconnects), `online`/`offline`/`focus` handlers, input backpressure guard (`bufferedAmount`), `SO_KEEPALIVE` on agent sockets, and WebSocket close codes 1008/1003/1009 treated as fatal instead of looping.
+- **Bug fix:** the bridge's `xclip` calls requested the MIME name `UTF-8` instead of the X11 target `UTF8_STRING`, which is why the old clipboard panel read/wrote nothing in real GTK/Qt apps.
+- **Tests/CI:** `vdesk/tools/clip_smoke.py` (SET → TARGETS/PRIMARY, foreign-copy broadcast, GET reply, second-client mirror) runs in both workflows; bridge pytest asserts the `UTF8_STRING` target; verified end-to-end in Chromium against a live agent (Ctrl+V → xclip, remote copy → local clipboard, Ctrl+C re-copy, reconnect after agent restart).
+
 ## 0. v7.4.0-light — Redesigned vdesk UI, native clipboard sync, file sharing, faster patches (delivered)
 
 - **UI:** glass toolbar with status pill, live stats, Clipboard/Files/Settings buttons, fullscreen auto-hide bar, right side panel (tabs), toast notifications, drag & drop overlay and a redesigned login page. Settings adds stream-quality presets (Auto/High/Balanced/Low) and a connection info panel.

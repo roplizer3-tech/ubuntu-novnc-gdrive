@@ -97,9 +97,11 @@ def test_mkdir_and_protected_delete(bridge):
 def test_clipboard_roundtrip_with_fake_xclip(bridge, tmp_path, monkeypatch):
     mod, port, _tmp = bridge
     clip_file = tmp_path / "clip.txt"
+    args_file = tmp_path / "xclip.args"
     fake = tmp_path / "xclip"
     fake.write_text(
         "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"$FAKE_XCLIP_ARGS\"\n"
         "case \"$*\" in\n"
         "  *-o*) cat \"$FAKE_CLIP_FILE\" 2>/dev/null ;;\n"
         "  *-i*) cat > \"$FAKE_CLIP_FILE\" ;;\n"
@@ -107,6 +109,7 @@ def test_clipboard_roundtrip_with_fake_xclip(bridge, tmp_path, monkeypatch):
     )
     fake.chmod(0o755)
     monkeypatch.setenv("FAKE_CLIP_FILE", str(clip_file))
+    monkeypatch.setenv("FAKE_XCLIP_ARGS", str(args_file))
     monkeypatch.setattr(mod, "XCLIP", str(fake))
 
     code, data = _req(
@@ -121,3 +124,9 @@ def test_clipboard_roundtrip_with_fake_xclip(bridge, tmp_path, monkeypatch):
     code, data = _req(port, "GET", "/clipboard")
     assert code == 200
     assert json.loads(data)["text"] == "hello من الجهاز"
+
+    # X11 target must be UTF8_STRING: GTK/Qt apps never answer the MIME name
+    # "UTF-8", which is what made the clipboard silently empty before.
+    args = args_file.read_text()
+    assert args.count("-t UTF8_STRING") == 2
+    assert "-t UTF-8\n" not in args

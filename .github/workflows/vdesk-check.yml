@@ -18,7 +18,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc libc6-dev libx264-dev liblz4-dev libx11-dev libxext-dev libxdamage-dev \
-            libxfixes-dev libxtst-dev xvfb x11-utils x11-xserver-utils xterm python3
+            libxfixes-dev libxtst-dev xvfb x11-utils x11-xserver-utils xterm xclip python3
 
       - name: Static checks (bash -n, py_compile, node --check)
         run: |
@@ -29,7 +29,7 @@ jobs:
             bash -n "$f"
             echo "bash ok: $f"
           done
-          python3 -m py_compile tools/desktop_probe.py scripts/desktop_auth.py gateway/port_gateway.py vdesk/tools/ws_smoke.py
+          python3 -m py_compile tools/desktop_probe.py scripts/desktop_auth.py gateway/port_gateway.py vdesk/tools/ws_smoke.py vdesk/tools/clip_smoke.py
           echo "python ok"
           node --check vdesk/web/app.js
           echo "js ok"
@@ -43,7 +43,7 @@ jobs:
         run: |
           gcc --version | head -1
           gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /tmp/vdesk-agent vdesk/src/vdesk-agent.c \
-            -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"6.0.0"'
+            -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"7.5.0"'
           ls -la /tmp/vdesk-agent
 
       - name: Runtime smoke test under Xvfb
@@ -81,6 +81,8 @@ jobs:
           python3 vdesk/tools/ws_smoke.py --port 6090 | tee /tmp/smoke.json
           grep -q '"ok": true' /tmp/smoke.json
           grep -q '"codec": "avc1.42' /tmp/smoke.json
+          python3 vdesk/tools/clip_smoke.py --port 6090 --display :11 | tee /tmp/clip.json
+          grep -q '"ok": true' /tmp/clip.json
           echo "--- agent log ---"
           cat /tmp/vdesk-agent.log
           kill "$AGENT_PID" 2>/dev/null || true

@@ -15,11 +15,14 @@
     ERROR: 0x05,
     CURSOR: 0x06,
     PATCH: 0x07,
+    CLIPBOARD: 0x15,
     HELLO: 0x10,
     INPUT: 0x11,
     KEYFRAME_REQ: 0x12,
     SET_QUALITY: 0x13,
     PING: 0x14,
+    CLIPBOARD_SET: 0x16,
+    CLIPBOARD_GET: 0x17,
   };
   const FLAG_KEY = 0x01;
   const CURSOR_HAS_IMAGE = 0x01;
@@ -30,6 +33,9 @@
   const INPUT_KEY = 3;
   const DESKTOP_URL = '/desk/';
   const BRIDGE_URL = '/desk/bridge';
+  const CLIPBOARD_MAX_BYTES = 128 * 1024;
+  const PING_INTERVAL_MS = 3000;
+  const PING_TIMEOUT_MS = 10000;
 
   /* ---------------- DOM ---------------- */
 
@@ -48,22 +54,16 @@
     statRes: $('statRes'),
     btnFull: $('btnFull'),
     btnLogout: $('btnLogout'),
-    btnClipboard: $('btnClipboard'),
     btnFiles: $('btnFiles'),
     btnSettings: $('btnSettings'),
+    btnReconnect: $('btnReconnect'),
     panel: $('panel'),
     panelClose: $('panelClose'),
     tabs: Array.from(document.querySelectorAll('.tab')),
     tabPanels: {
-      clipboard: $('tab-clipboard'),
       files: $('tab-files'),
       settings: $('tab-settings'),
     },
-    clipText: $('clipText'),
-    clipSend: $('clipSend'),
-    clipPull: $('clipPull'),
-    clipAuto: $('clipAuto'),
-    clipStatus: $('clipStatus'),
     filesPath: $('filesPath'),
     filesUp: $('filesUp'),
     filesRefresh: $('filesRefresh'),
@@ -97,10 +97,15 @@
     manualClose: false,
     fatal: false,
     everConnected: false,
-    backoff: 400,
+    backoff: 300,
     reconnectTimer: 0,
     pingTimer: 0,
+    pingWatch: 0,
+    lastPongAt: 0,
     lastAuthCheck: 0,
+    offline: typeof navigator !== 'undefined' && navigator.onLine === false,
+    veilTimer: 0,
+    closeCode: 0,
 
     width: 0,
     height: 0,
@@ -149,7 +154,12 @@
 
     qualityMode: 'auto',
     suppressKeyUp: new Set(),
-    clipboard: { lastRemote: '', timer: 0, busy: false, auto: true },
+    clipboard: {
+      remote: '',        // last text known to be in the remote clipboard
+      pendingLocal: '',  // remote text waiting for a user gesture to be written
+      pendingAt: 0,
+      paste: null,       // Ctrl+V in flight: { code, keysym, timer }
+    },
     files: { path: '', parent: null, entries: [] },
   };
 
@@ -264,6 +274,9 @@
   function sendVds(type, flags, seq, payload) {
     const ws = state.ws;
     if (!ws || ws.readyState !== 1) return false;
+    // Never let input queue up behind video on a congested link: dropping a
+    // mouse move is far better than adding hundreds of ms of input latency.
+    if (type === VDS.INPUT && ws.bufferedAmount > 512 * 1024) return false;
     const plen = payload ? payload.byteLength : 0;
     const buf = new ArrayBuffer(12 + plen);
     const dv = new DataView(buf);
@@ -306,8 +319,18 @@
 
   function startPing() {
     stopPing();
+    state.lastPongAt = performance.now();
     pingOnce();
-    state.pingTimer = window.setInterval(pingOnce, 5000);
+    state.pingTimer = window.setInterval(pingOnce, PING_INTERVAL_MS);
+    // Liveness watchdog: a half-open connection (NAT timeout, sleep/wake,
+    // Wi-Fi handover) never fires onclose. Drop it ourselves so the reconnect
+    // logic can bring the desktop back immediately.
+    state.pingWatch = window.setInterval(() => {
+      if (!state.wsOpen) return;
+      if (performance.now() - state.lastPongAt > PING_TIMEOUT_MS) {
+        forceReconnect('ping timeout');
+      }
+    }, 2000);
   }
 
   function stopPing() {
@@ -315,6 +338,24 @@
       clearInterval(state.pingTimer);
       state.pingTimer = 0;
     }
+    if (state.pingWatch) {
+      clearInterval(state.pingWatch);
+      state.pingWatch = 0;
+    }
+  }
+
+  function forceReconnect(reason) {
+    const ws = state.ws;
+    if (!ws) return;
+    logWarn('forcing reconnect:', reason);
+    state.ws = null;
+    state.wsOpen = false;
+    state.closeCode = 0;
+    try {
+      ws.onclose = null;
+      ws.close();
+    } catch (e) { /* ignore */ }
+    onWsClosed();
   }
 
   function pingOnce() {
@@ -325,7 +366,7 @@
   }
 
   function connect() {
-    if (state.manualClose || state.fatal) return;
+    if (state.manualClose || state.fatal || state.offline) return;
     if (state.ws && (state.ws.readyState === 0 || state.ws.readyState === 1)) return;
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = 0;
@@ -343,8 +384,11 @@
     ws.onopen = () => {
       if (state.ws !== ws) return;
       state.wsOpen = true;
-      state.backoff = 400;
+      state.backoff = 300;
+      state.closeCode = 0;
       state.everConnected = true;
+      clearTimeout(state.veilTimer);
+      state.veilTimer = 0;
       sendHello();
       startPing();
       setStatus('wait', 'Negotiating…');
@@ -353,8 +397,9 @@
       if (state.ws !== ws) return;
       if (ev.data instanceof ArrayBuffer) handleMessage(ev.data);
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (state.ws !== ws) return;
+      state.closeCode = ev && ev.code ? ev.code : 0;
       onWsClosed();
     };
     ws.onerror = () => {
@@ -365,10 +410,12 @@
   }
 
   function scheduleReconnect() {
-    if (state.manualClose || state.fatal) return;
+    if (state.manualClose || state.fatal || state.offline) return;
     clearTimeout(state.reconnectTimer);
-    const delay = state.backoff;
-    state.backoff = Math.min(5000, Math.round(state.backoff * 1.7));
+    // Jittered exponential backoff: fast first retry (server restart is the
+    // common case) without hammering a down backend.
+    const delay = Math.max(200, Math.round(state.backoff * (0.85 + Math.random() * 0.3)));
+    state.backoff = Math.min(4000, Math.round(state.backoff * 1.6));
     state.reconnectTimer = window.setTimeout(() => {
       state.reconnectTimer = 0;
       connect();
@@ -386,9 +433,46 @@
     releaseAllInput(true);
     setStatus('warn', 'Disconnected');
     if (state.manualClose || state.fatal) return;
-    showVeil('Reconnecting…', 'Connection lost — retrying automatically', false);
+    if (state.closeCode === 1008 || state.closeCode === 1003 || state.closeCode === 1009) {
+      fatal('Desktop unavailable', 'The server rejected this session (WebSocket ' + state.closeCode + ')');
+      return;
+    }
+    // Delay the overlay slightly: a reconnect that completes in a few hundred
+    // ms should not flash a full-screen "Reconnecting" card.
+    clearTimeout(state.veilTimer);
+    state.veilTimer = window.setTimeout(() => {
+      state.veilTimer = 0;
+      if (!state.wsOpen && !state.fatal && !state.manualClose) {
+        showVeil('Reconnecting…', 'Connection lost — retrying automatically', false);
+      }
+    }, 400);
     checkAuth();
     scheduleReconnect();
+  }
+
+  function reconnectNow() {
+    if (state.fatal || state.manualClose) return;
+    state.offline = false;
+    state.backoff = 300;
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = 0;
+    const ws = state.ws;
+    if (ws) {
+      state.ws = null;
+      state.wsOpen = false;
+      state.closeCode = 0;
+      try {
+        ws.onclose = null;
+        ws.close();
+      } catch (e) { /* ignore */ }
+      onWsClosed();
+      // "Reconnect now" means now: skip the backoff wait.
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = 0;
+      connect();
+    } else {
+      connect();
+    }
   }
 
   async function checkAuth() {
@@ -745,6 +829,9 @@
       case VDS.CURSOR:
         handleCursor(flags, body);
         break;
+      case VDS.CLIPBOARD:
+        handleRemoteClipboard(flags, body);
+        break;
       default:
         break;
     }
@@ -788,6 +875,7 @@
   }
 
   function handlePong(body) {
+    state.lastPongAt = performance.now();
     if (body.byteLength !== 8) return;
     const f = new Float64Array(body.slice().buffer);
     const rtt = performance.now() - f[0];
@@ -865,7 +953,7 @@
     scheduleCursorDraw();
   }
 
-  /* ---------------- bridge: clipboard + file sharing ---------------- */
+  /* ---------------- bridge: file sharing ---------------- */
 
   function toast(message, kind) {
     if (!els.toasts) return;
@@ -886,88 +974,124 @@
     return res.json();
   }
 
-  function setClipStatus(text) {
-    if (els.clipStatus) els.clipStatus.textContent = text || '';
+  /* ---------------- direct clipboard (Ctrl+C / Ctrl+V) ----------------
+   * Clipboard text travels over the existing VDS WebSocket (0x15/0x16/0x17):
+   *   Ctrl+C in the desktop -> agent reads the X11 CLIPBOARD -> we write it to
+   *   the computer clipboard; Ctrl+V here -> we read the computer clipboard ->
+   *   agent owns the X11 CLIPBOARD/PRIMARY -> the remote app pastes it.
+   * No side panel, no HTTP polling. */
+
+  function encodeClipboard(text) {
+    const full = textEncoder.encode(text);
+    if (full.byteLength <= CLIPBOARD_MAX_BYTES) return full;
+    const buf = new Uint8Array(CLIPBOARD_MAX_BYTES);
+    const res = textEncoder.encodeInto(text, buf);
+    toast('Clipboard text is large — pasted the first 128 KB', 'warn');
+    return buf.subarray(0, res.written);
   }
 
-  async function pushClipboard(text) {
-    const res = await fetch(BRIDGE_URL + '/clipboard', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: text }),
-    });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    state.clipboard.lastRemote = text;
+  function sendClipboardSet(text) {
+    if (!text) return false;
+    state.clipboard.remote = text;
+    return sendVds(VDS.CLIPBOARD_SET, 0, 0, encodeClipboard(text));
   }
 
-  async function pullClipboard(manual) {
-    if (state.clipboard.busy) return '';
-    state.clipboard.busy = true;
-    try {
-      const data = await bridgeFetch('/clipboard');
-      const text = data.text || '';
-      if (text !== state.clipboard.lastRemote) {
-        state.clipboard.lastRemote = text;
-        if (els.clipText && document.activeElement !== els.clipText) els.clipText.value = text;
-        if (text) {
-          try {
-            await navigator.clipboard.writeText(text);
-          } catch (e) { /* clipboard-write needs focus/permission */ }
-          if (manual) toast('Copied remote clipboard to your computer', 'ok');
-        }
-        setClipStatus(text ? 'Remote clipboard · ' + text.length + ' chars' : 'Remote clipboard is empty');
-      } else if (manual) {
-        if (!text) {
-          toast('Remote clipboard is empty', 'warn');
-        } else {
-          try {
-            await navigator.clipboard.writeText(text);
-            toast('Copied remote clipboard to your computer', 'ok');
-          } catch (e) {
-            toast('Clipboard already in sync', 'ok');
-          }
-        }
+  function writeLocalClipboard(text) {
+    const clip = state.clipboard;
+    if (!text) return Promise.resolve(true);
+    if (!navigator.clipboard || !navigator.clipboard.writeText) {
+      clip.pendingLocal = text;
+      return Promise.resolve(false);
+    }
+    // Always write: the local clipboard can be changed by any other app at any
+    // time, so "we already wrote this text" is not a safe reason to skip.
+    return navigator.clipboard.writeText(text).then(
+      () => {
+        clip.pendingLocal = '';
+        return true;
+      },
+      () => {
+        // Normally "document is not focused": keep it and retry on the next
+        // click or keypress inside the page.
+        clip.pendingLocal = text;
+        return false;
       }
-      return text;
-    } catch (e) {
-      setClipStatus('Clipboard bridge unavailable');
-      return '';
-    } finally {
-      state.clipboard.busy = false;
-    }
+    );
   }
 
-  async function sendTextToRemote(text) {
-    if (!text) {
-      toast('Nothing to send', 'warn');
-      return false;
-    }
+  function flushLocalClipboard() {
+    const clip = state.clipboard;
+    if (!clip.pendingLocal) return;
+    if (performance.now() - clip.pendingAt < 400) return;
+    clip.pendingAt = performance.now();
+    writeLocalClipboard(clip.pendingLocal);
+  }
+
+  function handleRemoteClipboard(flags, body) {
+    const text = textDecoder.decode(body);
+    if (!text) return;
+    const clip = state.clipboard;
+    // Every broadcast is a real copy action in the desktop (XFixes fires even
+    // when the same owner re-asserts the selection), so mirror it every time:
+    // the computer clipboard may have been changed by another app meanwhile.
+    clip.remote = text;
+    writeLocalClipboard(text);
+  }
+
+  function finishPaste(text, keysym) {
+    if (text) sendClipboardSet(text);
+    // Same WebSocket, ordered: the agent owns the selection before V arrives.
+    sendKey(keysym, 1);
+    setTimeout(() => sendKey(keysym, 0), 18);
+  }
+
+  function requestPaste(keysym) {
+    const clip = state.clipboard;
+    if (clip.paste) clearTimeout(clip.paste.timer);
+    const paste = { keysym: keysym || 0x76, timer: 0 };
+    clip.paste = paste;
+    // Ctrl+V makes the browser fire a `paste` event (also on the non-editable
+    // canvas) which exposes the local clipboard with no permission prompt.
+    // If that event does not arrive, fall back to the async Clipboard API.
+    paste.timer = window.setTimeout(() => {
+      if (clip.paste !== paste) return;
+      clip.paste = null;
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        toast('Clipboard is not available in this browser', 'warn');
+        finishPaste('', paste.keysym);
+        return;
+      }
+      navigator.clipboard.readText().then(
+        (text) => finishPaste(text || '', paste.keysym),
+        () => {
+          toast('Browser blocked clipboard access — allow it for this site, then paste again', 'warn');
+          finishPaste('', paste.keysym);
+        }
+      );
+    }, 120);
+  }
+
+  function onPasteEvent(e) {
+    if (isTypingTarget(e.target)) return;
+    const clip = state.clipboard;
+    const paste = clip.paste;
+    if (!paste || !state.ready) return;
+    e.preventDefault();
+    clearTimeout(paste.timer);
+    clip.paste = null;
+    let text = '';
     try {
-      await pushClipboard(text);
-      if (els.clipText) els.clipText.value = text;
-      setClipStatus('Remote clipboard · ' + text.length + ' chars');
-      toast('Sent to remote clipboard', 'ok');
-      return true;
-    } catch (e) {
-      toast('Failed to send clipboard', 'err');
-      return false;
+      text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    } catch (err) {
+      text = '';
     }
+    finishPaste(text || '', paste.keysym);
   }
 
-  async function sendPanelClipboard() {
-    let text = els.clipText ? els.clipText.value : '';
-    if (!text) {
-      try { text = await navigator.clipboard.readText(); } catch (e) { text = ''; }
-    }
-    await sendTextToRemote(text);
-  }
-
-  function startClipboardWatch() {
-    if (state.clipboard.timer) clearInterval(state.clipboard.timer);
-    state.clipboard.timer = window.setInterval(() => {
-      if (!state.clipboard.auto || document.hidden) return;
-      pullClipboard(false);
-    }, 1200);
+  function bindClipboard() {
+    document.addEventListener('paste', onPasteEvent, true);
+    window.addEventListener('pointerdown', flushLocalClipboard, true);
+    window.addEventListener('keydown', flushLocalClipboard, true);
   }
 
   function fmtSize(n) {
@@ -1168,7 +1292,6 @@
       try { start = localStorage.getItem('vdesk.files.path') || start; } catch (e) { /* ignore */ }
       loadFiles(start);
     }
-    if (name === 'clipboard') pullClipboard(false);
   }
 
   function openPanel(tab) {
@@ -1180,7 +1303,6 @@
     els.panel.classList.add('open');
     els.panel.setAttribute('aria-hidden', 'false');
     setActiveTab(tab);
-    if (els.btnClipboard) els.btnClipboard.classList.toggle('active', tab === 'clipboard');
     if (els.btnFiles) els.btnFiles.classList.toggle('active', tab === 'files');
     if (els.btnSettings) els.btnSettings.classList.toggle('active', tab === 'settings');
   }
@@ -1188,7 +1310,6 @@
   function closePanel() {
     els.panel.classList.remove('open');
     els.panel.setAttribute('aria-hidden', 'true');
-    if (els.btnClipboard) els.btnClipboard.classList.remove('active');
     if (els.btnFiles) els.btnFiles.classList.remove('active');
     if (els.btnSettings) els.btnSettings.classList.remove('active');
   }
@@ -1422,26 +1543,6 @@
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable;
   }
 
-  function pasteFromLocal(e) {
-    // Read the computer clipboard, push it to the remote X clipboard, then
-    // send the V keypress (Ctrl is already held down on the remote side).
-    const ks = keysymFor(e) || 0x76;
-    state.suppressKeyUp.add(e.code);
-    (async () => {
-      let text = '';
-      try {
-        text = await navigator.clipboard.readText();
-      } catch (err) {
-        toast('Clipboard access blocked — use the Clipboard panel to paste', 'warn');
-      }
-      if (text) {
-        try { await pushClipboard(text); } catch (err) { /* bridge unavailable */ }
-      }
-      sendKey(ks, 1);
-      setTimeout(() => sendKey(ks, 0), 25);
-    })();
-  }
-
   function bindKeyboard() {
     window.addEventListener(
       'keydown',
@@ -1459,13 +1560,20 @@
         }
         if (!state.ready) return;
         if (!e.repeat && (e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyV') {
-          e.preventDefault();
-          pasteFromLocal(e);
+          // Leave the default action alone: the browser then fires a `paste`
+          // event carrying the local clipboard text (no permission prompt).
+          state.suppressKeyUp.add(e.code);
+          requestPaste(keysymFor(e) || 0x76);
           return;
         }
         if (!e.repeat && (e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyC') {
-          // Let the remote copy normally, then pull the X clipboard to the computer.
-          setTimeout(() => { pullClipboard(false); }, 220);
+          // Copying text selected inside the page UI stays a local copy.
+          if (window.getSelection && String(window.getSelection())) return;
+          // Otherwise the remote app owns the copy: stop the browser from
+          // overwriting the local clipboard with the (empty) page selection.
+          // The agent mirrors the desktop selection back as soon as the app
+          // sets it (XFixes), so Ctrl+C in a terminal (SIGINT) touches nothing.
+          e.preventDefault();
         }
         if (e.repeat) {
           // The X server auto-repeats while the key stays down; re-sending
@@ -1524,15 +1632,27 @@
         }
         if (!state.wsOpen && !state.manualClose && !state.fatal) {
           clearTimeout(state.reconnectTimer);
-          state.backoff = 400;
+          state.backoff = 300;
           connect();
         }
       }
     });
+    window.addEventListener('offline', () => {
+      state.offline = true;
+      if (!state.fatal && !state.manualClose) setStatus('warn', 'Offline');
+    });
     window.addEventListener('online', () => {
+      state.offline = false;
       if (!state.wsOpen && !state.manualClose && !state.fatal) {
         clearTimeout(state.reconnectTimer);
-        state.backoff = 400;
+        state.backoff = 300;
+        connect();
+      }
+    });
+    window.addEventListener('focus', () => {
+      if (!state.wsOpen && !state.manualClose && !state.fatal && !state.offline) {
+        clearTimeout(state.reconnectTimer);
+        state.backoff = 300;
         connect();
       }
     });
@@ -1579,37 +1699,21 @@
       if (state.fatal) {
         location.reload();
       } else {
-        clearTimeout(state.reconnectTimer);
-        state.backoff = 400;
-        connect();
+        reconnectNow();
       }
     });
 
     // ----- side panel -----
-    if (els.btnClipboard) els.btnClipboard.addEventListener('click', () => openPanel('clipboard'));
     if (els.btnFiles) els.btnFiles.addEventListener('click', () => openPanel('files'));
     if (els.btnSettings) els.btnSettings.addEventListener('click', () => openPanel('settings'));
     if (els.panelClose) els.panelClose.addEventListener('click', closePanel);
     els.tabs.forEach((t) => t.addEventListener('click', () => {
       els.panel.dataset.tab = t.dataset.tab;
       setActiveTab(t.dataset.tab);
-      if (els.btnClipboard) els.btnClipboard.classList.toggle('active', t.dataset.tab === 'clipboard');
       if (els.btnFiles) els.btnFiles.classList.toggle('active', t.dataset.tab === 'files');
       if (els.btnSettings) els.btnSettings.classList.toggle('active', t.dataset.tab === 'settings');
     }));
-
-    // ----- clipboard -----
-    if (els.clipSend) els.clipSend.addEventListener('click', sendPanelClipboard);
-    if (els.clipPull) els.clipPull.addEventListener('click', () => pullClipboard(true));
-    if (els.clipAuto) {
-      try { els.clipAuto.checked = localStorage.getItem('vdesk.clipauto') !== '0'; } catch (e) { /* ignore */ }
-      state.clipboard.auto = els.clipAuto.checked;
-      els.clipAuto.addEventListener('change', () => {
-        state.clipboard.auto = els.clipAuto.checked;
-        try { localStorage.setItem('vdesk.clipauto', els.clipAuto.checked ? '1' : '0'); } catch (e) { /* ignore */ }
-      });
-    }
-    startClipboardWatch();
+    if (els.btnReconnect) els.btnReconnect.addEventListener('click', reconnectNow);
 
     // ----- files -----
     if (els.filesRefresh) els.filesRefresh.addEventListener('click', () => loadFiles(state.files.path || '/root/Desktop'));
@@ -1758,8 +1862,13 @@
     bindUi();
     bindMouse();
     bindKeyboard();
+    bindClipboard();
     setStatus('wait', 'Connecting…');
-    showVeil('Connecting to desktop…', 'Negotiating H.264 stream over WebSocket', false);
+    if (state.offline) {
+      setStatus('warn', 'Offline');
+    } else {
+      showVeil('Connecting to desktop…', 'Negotiating H.264 stream over WebSocket', false);
+    }
     connect();
   }
 

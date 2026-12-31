@@ -64,7 +64,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v7.4.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v7.5.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -218,6 +218,23 @@ jobs:
             curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/clipboard | grep -q "clip-test-123"
             echo BRIDGE_OK
           '
+
+      - name: Clipboard test (native X11 clipboard over VDS)
+        run: |
+          set -euo pipefail
+          docker exec ci-light bash -c '
+            set -e
+            ! grep -q "btnClipboard" /system-init/vdesk/web/index.html
+            ! grep -q "tab-clipboard" /system-init/vdesk/web/index.html
+            grep -q "CLIPBOARD_SET" /system-init/vdesk/web/app.js
+            grep -q "CLIPBOARD_GET" /system-init/vdesk/web/app.js
+            echo UI_CLIPBOARD_OK
+          '
+          docker cp vdesk/tools/ws_smoke.py ci-light:/tmp/ws_smoke.py
+          docker cp vdesk/tools/clip_smoke.py ci-light:/tmp/clip_smoke.py
+          docker exec ci-light python3 /tmp/clip_smoke.py --port 6090 --display :1 | tee /tmp/clip-smoke.json
+          grep -q '"ok": true' /tmp/clip-smoke.json
+          echo CLIPBOARD_OK
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push'

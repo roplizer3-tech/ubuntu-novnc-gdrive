@@ -87,7 +87,7 @@ Requirements for the browser: WebCodecs H.264 decoding (`VideoDecoder`) plus Web
 - Old Openbox/noVNC desktop launchers (pcmanfm/rofi/lxterminal) are removed on the first v5+ boot so desktop icons no longer open missing programs; Kali apps are in the Whisker menu.
 - `kali-linux-default` security toolset installed from Kali Rolling; `kali-tweaks` available in terminal/menu.
 - Keyboard input is character-based: the browser sends X11 keysyms from the user's own layout (English, Arabic, etc.); the agent presses the matching keycode (with shift-level handling) or types Unicode characters through a spare keycode, so Arabic text and symbols work without touching the server-side layout. `Ctrl+Alt+…` shortcuts and `Alt+Shift` layout toggling are delivered as real XTest key events.
-- Unlocked default gnome-keyring for Secret Service apps; `autocutsel` keeps X11 CLIPBOARD/PRIMARY in sync inside the desktop.
+- Unlocked default gnome-keyring for Secret Service apps; the vdesk agent owns the X11 CLIPBOARD/PRIMARY selections, so Ctrl+C/Ctrl+V sync directly between the browser and the desktop.
 
 ## Troubleshooting a connection
 
@@ -139,7 +139,7 @@ Status files: `/run/last_restore`, `/run/last_backup`. Helpers: `/usr/local/bin/
 | `vdesk/tools/ws_smoke.py` | Fast protocol smoke test used by the `vdesk-check` workflow |
 | `scripts/start-vdesk.sh` | `vdesk.service` launcher: sanitizes env, starts `Xvfb :1`, runs `/root/.vnc/xstartup` (Kali XFCE), then `vdesk-agent` on `127.0.0.1:6090`; tears everything down if the agent exits |
 | `systemd/units/vdesk.service` | Simulated systemd unit for the desktop stack |
-| `scripts/xstartup` | Original Kali XFCE session (`startxfce4`) with keyring unlock, clipboard bridge, keyboard layouts, wallpaper for Xvfb and first-boot cleanup of old overrides |
+| `scripts/xstartup` | Original Kali XFCE session (`startxfce4`) with keyring unlock, direct clipboard ownership by the agent, keyboard layouts, wallpaper for Xvfb and first-boot cleanup of old overrides |
 | `scripts/fix-desktop-runtime.sh` | Boot-time `ldconfig`, removal of legacy `kasmvnc`/`xvnc`/`novnc` units, KasmVNC credentials/nginx include and `/usr/share/kasmvnc` |
 | `scripts/entrypoint.sh` | Secrets, restore, legacy Ubuntu→Kali migration, persistent-dir switch, auth generation, service startup, shutdown backup |
 | `scripts/desktop_auth.py` | Cookie-session login gate (`/login`, `/verify`, `/logout`, `/healthz`) on `127.0.0.1:6084`; default redirect `/desk/` |
