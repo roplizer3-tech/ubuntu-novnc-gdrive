@@ -4,37 +4,134 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="vdesk — in-house low-latency H.264 web desktop for Kali Linux XFCE">
-  <title>vdesk — Kali Linux Cloud Desktop</title>
+  <meta name="description" content="vdesk — low-latency H.264 cloud desktop with clipboard sync and file sharing">
+  <title>vdesk — Cloud Desktop</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="app">
   <header id="bar">
     <div class="brand">
-      <span class="logo">K</span>
-      <span class="name">vdesk</span>
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2.5" y="4" width="19" height="13" rx="2.5"></rect>
+          <path d="M8 21h8M12 17v4"></path>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <span class="name">vdesk</span>
+        <span class="sub" id="sessionInfo">cloud desktop</span>
+      </div>
       <span class="status" id="status"><i id="statusDot" class="dot wait"></i><span id="statusText">Connecting…</span></span>
     </div>
+
     <div class="stats" id="stats">
       <span class="stat" title="Frames rendered per second"><b id="statFps">–</b><small>fps</small></span>
       <span class="stat" title="Video bitrate received"><b id="statKbps">–</b><small>kbps</small></span>
       <span class="stat" title="Round-trip time"><b id="statRtt">–</b><small>ms</small></span>
       <span class="stat res" id="statRes" title="Desktop resolution">–</span>
     </div>
+
     <div class="actions">
-      <button type="button" id="btnStats" title="Toggle statistics">Stats</button>
-      <button type="button" id="btnFull" title="Fullscreen (F11)">Fullscreen</button>
-      <a id="btnLogout" href="/logout" title="Sign out">Logout</a>
+      <button type="button" id="btnClipboard" class="btn" title="Clipboard (Ctrl+C / Ctrl+V)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"></rect><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"></path></svg>
+        <span>Clipboard</span>
+      </button>
+      <button type="button" id="btnFiles" class="btn" title="File sharing">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+        <span>Files</span>
+      </button>
+      <button type="button" id="btnSettings" class="btn" title="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
+        <span>Settings</span>
+      </button>
+      <button type="button" id="btnFull" class="btn icon-only" title="Fullscreen (F11)" aria-label="Fullscreen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"></path></svg>
+      </button>
+      <a id="btnLogout" class="btn danger" href="/logout" title="Sign out">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"></path></svg>
+        <span>Logout</span>
+      </a>
     </div>
   </header>
 
   <main id="stage">
-    <div id="viewport">
+    <div id="viewport" tabindex="0">
       <canvas id="screen" width="1280" height="720" aria-label="Remote desktop"></canvas>
       <canvas id="cursor" aria-hidden="true"></canvas>
     </div>
+    <div id="dropOverlay" class="drop-overlay hidden" aria-hidden="true">
+      <div class="drop-card">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg>
+        <strong>Drop files to upload</strong>
+        <span>They will be saved to the folder open in the Files panel</span>
+      </div>
+    </div>
   </main>
+
+  <aside id="panel" class="panel" aria-hidden="true">
+    <div class="panel-head">
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="clipboard" role="tab">Clipboard</button>
+        <button type="button" class="tab" data-tab="files" role="tab">Files</button>
+        <button type="button" class="tab" data-tab="settings" role="tab">Settings</button>
+      </div>
+      <button type="button" id="panelClose" class="icon-btn" title="Close panel" aria-label="Close panel">✕</button>
+    </div>
+
+    <section class="tab-panel active" id="tab-clipboard">
+      <p class="hint">Ctrl+C and Ctrl+V work directly inside the desktop. Use this panel for large text or when the browser blocks clipboard access.</p>
+      <textarea id="clipText" placeholder="Remote clipboard text…" spellcheck="false"></textarea>
+      <div class="row">
+        <button type="button" id="clipSend" class="primary">Send to remote</button>
+        <button type="button" id="clipPull">Copy from remote</button>
+      </div>
+      <label class="switch"><input type="checkbox" id="clipAuto" checked><span>Auto-sync clipboard</span></label>
+      <div id="clipStatus" class="muted small"></div>
+    </section>
+
+    <section class="tab-panel" id="tab-files">
+      <div class="files-toolbar">
+        <button type="button" id="filesUp" class="icon-btn" title="Parent folder">↑</button>
+        <span id="filesPath" class="path">/root/Desktop</span>
+        <button type="button" id="filesRefresh" class="icon-btn" title="Refresh">⟳</button>
+      </div>
+      <div class="row">
+        <button type="button" id="filesUpload" class="primary">Upload files</button>
+        <button type="button" id="filesMkdir">New folder</button>
+      </div>
+      <div id="filesList" class="files-list"></div>
+      <div id="uploadStatus" class="muted small"></div>
+      <input type="file" id="fileInput" multiple hidden>
+      <p class="hint">Drag &amp; drop files anywhere on the desktop to upload them here. Downloads go straight to your computer.</p>
+    </section>
+
+    <section class="tab-panel" id="tab-settings">
+      <h3>Stream quality</h3>
+      <div class="segmented" id="qualityGroup">
+        <button type="button" data-quality="auto" class="active">Auto</button>
+        <button type="button" data-quality="high">High</button>
+        <button type="button" data-quality="balanced">Balanced</button>
+        <button type="button" data-quality="low">Low</button>
+      </div>
+      <label class="switch"><input type="checkbox" id="statsToggle" checked><span>Show live stats</span></label>
+      <h3>Connection</h3>
+      <dl class="info">
+        <dt>Resolution</dt><dd id="infoRes">–</dd>
+        <dt>Codec</dt><dd id="infoCodec">–</dd>
+        <dt>Agent</dt><dd id="infoAgent">–</dd>
+        <dt>Frames</dt><dd id="infoFrames">–</dd>
+      </dl>
+      <h3>Shortcuts</h3>
+      <ul class="shortcuts">
+        <li><kbd>F11</kbd><span>Fullscreen</span></li>
+        <li><kbd>Ctrl</kbd>+<kbd>C</kbd><span>Copy from remote</span></li>
+        <li><kbd>Ctrl</kbd>+<kbd>V</kbd><span>Paste to remote</span></li>
+        <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C/V</kbd><span>Terminal copy / paste</span></li>
+        <li><span class="plain">Drag &amp; drop</span><span>Upload files</span></li>
+      </ul>
+    </section>
+  </aside>
 
   <div id="veil" class="veil">
     <div class="veil-card">
@@ -45,6 +142,7 @@
     </div>
   </div>
 
+  <div id="toasts" class="toasts" aria-live="polite"></div>
   <noscript><div class="noscript">vdesk requires JavaScript and WebCodecs (H.264) support.</div></noscript>
 </div>
 <script src="app.js" defer></script>

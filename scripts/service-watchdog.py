@@ -38,6 +38,7 @@ HEALTH_CHECKS = {
     "vdesk.service": ("http", "127.0.0.1", 6090, "/healthz"),
     "gateway-nginx.service": ("tcp", "127.0.0.1", int(os.environ.get("PORT", "6080")), None),
     "port-gateway.service": ("tcp", "127.0.0.1", 6082, None),
+    "desk-bridge.service": ("tcp", "127.0.0.1", 6095, None),
 }
 
 

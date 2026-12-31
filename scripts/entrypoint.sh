@@ -413,7 +413,7 @@ sleep 1
 if [ "$SAME_FS" != "true" ]; then
   /system-init/bin/systemctl start etc-persist.service || true
 fi
-START_UNITS="vdesk.service desktop-auth.service port-gateway.service gateway-nginx.service tailscale.service"
+START_UNITS="vdesk.service desktop-auth.service port-gateway.service desk-bridge.service gateway-nginx.service tailscale.service"
 if [ "$BACKUP_ENABLED_EFFECTIVE" = "true" ]; then
   START_UNITS="$START_UNITS telegram-backup.service"
 else
@@ -426,7 +426,7 @@ for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
   case "$unit_name" in
-    cproc-sync.service|vdesk.service|desktop-auth.service|port-gateway.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service|etc-persist.service) continue ;;
+    cproc-sync.service|vdesk.service|desktop-auth.service|port-gateway.service|desk-bridge.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service|etc-persist.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done
@@ -454,7 +454,7 @@ cleanup() {
   if [ "${BACKUP_ENABLED_EFFECTIVE:-true}" = "true" ]; then
     /system-init/scripts/telegram-persist.sh backup || true
   fi
-  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service desktop-auth.service vdesk.service telegram-backup.service cproc-sync.service etc-persist.service || true
+  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service desk-bridge.service port-gateway.service desktop-auth.service vdesk.service telegram-backup.service cproc-sync.service etc-persist.service || true
   exit 0
 }
 trap cleanup TERM INT

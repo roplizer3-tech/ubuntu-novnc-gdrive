@@ -3,64 +3,83 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Kali Linux Cloud Desktop — تسجيل الدخول</title>
+  <meta name="color-scheme" content="dark">
+  <title>vdesk — تسجيل الدخول إلى سطح المكتب</title>
   <style>
     :root {
-      --bg: #0f1117;
-      --panel: #181b24;
-      --panel-2: #202433;
-      --border: #2c3142;
-      --text: #e6e9f2;
-      --muted: #9aa3b8;
+      --bg: #06080f;
+      --panel: rgba(15, 20, 33, .86);
+      --panel-2: #121829;
+      --border: rgba(148, 163, 210, .16);
+      --border-strong: rgba(148, 163, 210, .28);
+      --text: #e8ecf7;
+      --muted: #8c96ad;
       --accent: #7aa2f7;
       --accent-2: #5b84e6;
-      --danger: #f7768e;
-      --ok: #9ece6a;
+      --accent-3: #6ee7f9;
+      --danger: #fb7185;
+      --ok: #34d399;
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
     body {
       background:
-        radial-gradient(900px 500px at 85% -10%, rgba(122, 162, 247, .18), transparent 60%),
-        radial-gradient(700px 420px at 5% 110%, rgba(158, 206, 106, .10), transparent 60%),
+        radial-gradient(1000px 560px at 82% -10%, rgba(122, 162, 247, .16), transparent 62%),
+        radial-gradient(760px 460px at 8% 112%, rgba(110, 231, 249, .10), transparent 60%),
         var(--bg);
       color: var(--text);
-      font-family: Inter, "Segoe UI", Tahoma, Arial, sans-serif;
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, Tahoma, Arial, sans-serif;
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 24px;
       min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, .022) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, .022) 1px, transparent 1px);
+      background-size: 44px 44px;
+      mask-image: radial-gradient(circle at 50% 50%, black 15%, transparent 75%);
+      pointer-events: none;
     }
     .card {
+      position: relative;
       width: 100%;
-      max-width: 420px;
-      background: linear-gradient(180deg, var(--panel), #141720);
+      max-width: 430px;
+      background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 30px 28px 26px;
-      box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+      border-radius: 22px;
+      padding: 32px 30px 26px;
+      box-shadow: 0 30px 90px rgba(0, 0, 0, .55), 0 0 70px rgba(122, 162, 247, .06);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
     }
-    .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+    .brand { display: flex; align-items: center; gap: 13px; margin-bottom: 22px; }
     .logo {
-      width: 44px; height: 44px; border-radius: 12px; flex: 0 0 auto;
+      width: 48px; height: 48px; border-radius: 14px; flex: 0 0 auto;
       display: grid; place-items: center;
-      background: linear-gradient(135deg, var(--accent), #bb9af7);
-      color: #0f1117; font-weight: 800; font-size: 20px;
-      box-shadow: 0 8px 24px rgba(122, 162, 247, .28);
+      background: linear-gradient(135deg, var(--accent-3), var(--accent));
+      color: #071018;
+      box-shadow: 0 10px 28px rgba(122, 162, 247, .30);
     }
-    h1 { font-size: 20px; margin: 0; font-weight: 700; letter-spacing: -.2px; }
-    .sub { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-    .desc { color: var(--muted); font-size: 14px; line-height: 1.7; margin: 0 0 20px; }
-    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 7px; }
+    .logo svg { width: 26px; height: 26px; }
+    h1 { font-size: 20px; margin: 0; font-weight: 750; letter-spacing: -.2px; }
+    .sub { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
+    .desc { color: var(--muted); font-size: 13.5px; line-height: 1.8; margin: 0 0 20px; }
+    label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 7px; }
     .pw-wrap { position: relative; }
     input[type="password"], input[type="text"] {
       width: 100%;
-      padding: 13px 14px;
-      padding-left: 46px;
-      border-radius: 11px;
+      padding: 14px 15px;
+      padding-left: 64px;
+      border-radius: 13px;
       border: 1px solid var(--border);
-      background: var(--panel-2);
+      background: rgba(6, 9, 16, .65);
       color: var(--text);
       font-size: 15px;
       outline: none;
@@ -68,44 +87,51 @@
       text-align: left;
       direction: ltr;
     }
+    input::placeholder { color: #5d6780; }
     input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(122, 162, 247, .18); }
     .toggle {
       position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
       background: transparent; border: 0; color: var(--muted); cursor: pointer;
-      font-size: 12px; padding: 6px 8px; border-radius: 8px;
+      font-size: 12px; padding: 7px 9px; border-radius: 8px;
     }
-    .toggle:hover { color: var(--text); background: rgba(255,255,255,.06); }
+    .toggle:hover { color: var(--text); background: rgba(255, 255, 255, .06); }
     button.submit {
-      width: 100%; margin-top: 16px; padding: 13px 16px;
-      border: 0; border-radius: 11px; cursor: pointer;
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      color: #0b1020; font-weight: 700; font-size: 15px;
+      width: 100%; margin-top: 16px; padding: 14px 16px;
+      border: 0; border-radius: 13px; cursor: pointer;
+      background: linear-gradient(135deg, var(--accent-3), var(--accent));
+      color: #071018; font-weight: 750; font-size: 15px;
+      box-shadow: 0 10px 26px rgba(122, 162, 247, .25);
       transition: transform .08s, filter .15s;
     }
-    button.submit:hover { filter: brightness(1.07); }
+    button.submit:hover { filter: brightness(1.06); }
     button.submit:active { transform: translateY(1px); }
     .error {
       display: flex; gap: 8px; align-items: center;
-      background: rgba(247, 118, 142, .10);
-      border: 1px solid rgba(247, 118, 142, .35);
-      color: #ffb3c1; border-radius: 10px;
+      background: rgba(251, 113, 133, .10);
+      border: 1px solid rgba(251, 113, 133, .35);
+      color: #ffc2cc; border-radius: 11px;
       padding: 10px 12px; font-size: 13px; margin-bottom: 15px;
     }
     .hint { margin: 16px 0 0; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.7; }
-    .features { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+    .features { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 18px; }
     .chip {
-      font-size: 11.5px; color: #c7d2fe; background: rgba(122, 162, 247, .10);
-      border: 1px solid rgba(122, 162, 247, .22); padding: 5px 10px; border-radius: 999px;
+      font-size: 11.5px; color: #c7d2fe; background: rgba(122, 162, 247, .09);
+      border: 1px solid rgba(122, 162, 247, .22); padding: 5px 11px; border-radius: 999px;
     }
   </style>
 </head>
 <body>
   <main class="card">
     <div class="brand">
-      <div class="logo">K</div>
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2.5" y="4" width="19" height="13" rx="2.5"></rect>
+          <path d="M8 21h8M12 17v4"></path>
+        </svg>
+      </div>
       <div>
-        <h1>Kali Linux Cloud Desktop</h1>
-        <p class="sub">vdesk Web Desktop · Kali Rolling XFCE</p>
+        <h1>vdesk Cloud Desktop</h1>
+        <p class="sub">Debian 13 · XFCE · H.264 WebCodecs</p>
       </div>
     </div>
     <p class="desc">أدخل كلمة مرور سطح المكتب للدخول. يتم حفظ الجلسة في المتصفح لمدة 30 يومًا.</p>
@@ -114,16 +140,16 @@
       <input type="hidden" name="next" value="__NEXT__">
       <label for="password">كلمة المرور</label>
       <div class="pw-wrap">
-        <input id="password" name="password" type="password" placeholder="VNC / Desktop password" autocomplete="current-password" autofocus required>
+        <input id="password" name="password" type="password" placeholder="Desktop password" autocomplete="current-password" autofocus required>
         <button type="button" class="toggle" id="togglePw" aria-label="إظهار كلمة المرور">إظهار</button>
       </div>
       <button class="submit" type="submit">دخول إلى سطح المكتب</button>
     </form>
     <div class="features">
-      <span class="chip">Kali XFCE Desktop</span>
-      <span class="chip">kali-linux-default tools</span>
-      <span class="chip">H.264 Video · WebCodecs</span>
-      <span class="chip">استجابة فورية عبر WebSocket</span>
+      <span class="chip">نسخ ولصق مباشر</span>
+      <span class="chip">مشاركة ملفات</span>
+      <span class="chip">H.264 · WebCodecs</span>
+      <span class="chip">اتصال فوري</span>
     </div>
     <p class="hint">كلمة المرور هي نفسها كلمة مرور VNC / Port Router الخاصة بهذا السيرفر.</p>
   </main>

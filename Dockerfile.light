@@ -151,6 +151,7 @@ RUN set -eux; \
     cp /ctx/scripts/ui-guard.py /system-init/scripts/ui-guard.py; \
     cp /ctx/gateway/nginx.conf.template /system-init/gateway/nginx.conf.template; \
     cp /ctx/gateway/port_gateway.py /system-init/gateway/port_gateway.py; \
+    cp /ctx/gateway/desk_bridge.py /system-init/gateway/desk_bridge.py; \
     cp /ctx/config/auth/login.html /system-init/config/auth/login.html; \
     (curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
       "https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/7dcf94d769a17edb2a5a0e4642e4c4276cb0476a/files/docker/systemctl3.py" \
@@ -179,7 +180,7 @@ RUN set -eux; \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v7.3.0-light" > /system-init/.image_version; \
+    echo "v7.4.0-light" > /system-init/.image_version; \
     chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py; \
     ln -sfn /system-init/bin/systemctl /usr/bin/systemctl; \
     ln -sfn /system-init/bin/busctl /usr/bin/busctl; \

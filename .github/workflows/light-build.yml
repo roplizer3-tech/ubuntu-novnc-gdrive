@@ -29,11 +29,11 @@ jobs:
           gcc -O2 -Wall -Wextra -o /tmp/test_palette vdesk/tools/test_palette.c
           /tmp/test_palette
 
-      - name: persistence + session unit tests
+      - name: persistence + session + bridge unit tests
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-pytest
-          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests/test_etc_persist.py tests/test_session_keeper.py -q
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests/test_etc_persist.py tests/test_session_keeper.py tests/test_desk_bridge.py -q
 
       - name: Build light image
         run: |
@@ -64,7 +64,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v7.3.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v7.4.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -84,6 +84,8 @@ jobs:
             test -x /system-init/bin/tailscale
             /system-init/bin/tailscale version | head -1
             systemctl is-active tailscale.service | grep -q active
+            systemctl is-active desk-bridge.service | grep -q active
+            curl -sf http://127.0.0.1:6095/healthz | grep -q "\"ok\":true"
             test -f /usr/share/backgrounds/miserable/desinight.png
             grep -q "desinight.png" /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
             test -L /usr && test -L /var && test -L /tmp && test -L /root && test -L /opt && test -L /srv
@@ -194,6 +196,28 @@ jobs:
             echo SESSION_RESTORE_OK
           '
           docker logs ci-light | tail -15
+
+      - name: Bridge test (clipboard + file sharing through Nginx auth)
+        run: |
+          set -euo pipefail
+          docker exec ci-light bash -c '
+            set -e
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:6080/desk/bridge/healthz)
+            test "$code" = "302"
+            curl -s -c /tmp/cj -o /dev/null -X POST -d "password=citestpass&next=/desk/" http://127.0.0.1:6080/login
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/healthz | grep -q "\"ok\":true"
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/ | grep -q "btnFiles"
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/app.js | grep -q "/desk/bridge"
+            echo "bridge-from-computer" > /tmp/bridge-upload.txt
+            curl -sf -b /tmp/cj -X POST --data-binary @/tmp/bridge-upload.txt "http://127.0.0.1:6080/desk/bridge/files/upload?path=%2Froot%2FDesktop&name=bridge-test.txt" | grep -q "\"ok\":true"
+            test -f /root/Desktop/bridge-test.txt
+            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files?path=%2Froot%2FDesktop" | grep -q "bridge-test.txt"
+            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files/download?path=%2Froot%2FDesktop%2Fbridge-test.txt" | grep -q "bridge-from-computer"
+            curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"text\":\"clip-test-123\"}" http://127.0.0.1:6080/desk/bridge/clipboard | grep -q "\"ok\":true"
+            sleep 1
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/clipboard | grep -q "clip-test-123"
+            echo BRIDGE_OK
+          '
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push'

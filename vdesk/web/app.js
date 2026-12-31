@@ -29,6 +29,7 @@
   const INPUT_BUTTON = 2;
   const INPUT_KEY = 3;
   const DESKTOP_URL = '/desk/';
+  const BRIDGE_URL = '/desk/bridge';
 
   /* ---------------- DOM ---------------- */
 
@@ -45,9 +46,41 @@
     statKbps: $('statKbps'),
     statRtt: $('statRtt'),
     statRes: $('statRes'),
-    btnStats: $('btnStats'),
     btnFull: $('btnFull'),
     btnLogout: $('btnLogout'),
+    btnClipboard: $('btnClipboard'),
+    btnFiles: $('btnFiles'),
+    btnSettings: $('btnSettings'),
+    panel: $('panel'),
+    panelClose: $('panelClose'),
+    tabs: Array.from(document.querySelectorAll('.tab')),
+    tabPanels: {
+      clipboard: $('tab-clipboard'),
+      files: $('tab-files'),
+      settings: $('tab-settings'),
+    },
+    clipText: $('clipText'),
+    clipSend: $('clipSend'),
+    clipPull: $('clipPull'),
+    clipAuto: $('clipAuto'),
+    clipStatus: $('clipStatus'),
+    filesPath: $('filesPath'),
+    filesUp: $('filesUp'),
+    filesRefresh: $('filesRefresh'),
+    filesUpload: $('filesUpload'),
+    filesMkdir: $('filesMkdir'),
+    filesList: $('filesList'),
+    fileInput: $('fileInput'),
+    uploadStatus: $('uploadStatus'),
+    qualityGroup: $('qualityGroup'),
+    statsToggle: $('statsToggle'),
+    infoRes: $('infoRes'),
+    infoCodec: $('infoCodec'),
+    infoAgent: $('infoAgent'),
+    infoFrames: $('infoFrames'),
+    sessionInfo: $('sessionInfo'),
+    dropOverlay: $('dropOverlay'),
+    toasts: $('toasts'),
     veil: $('veil'),
     veilSpinner: $('veilSpinner'),
     veilTitle: $('veilTitle'),
@@ -113,6 +146,11 @@
     crf: 22,
     maxrateMbps: 6,
     firstFrame: false,
+
+    qualityMode: 'auto',
+    suppressKeyUp: new Set(),
+    clipboard: { lastRemote: '', timer: 0, busy: false, auto: true },
+    files: { path: '', parent: null, entries: [] },
   };
 
   /* ---------------- logging ---------------- */
@@ -629,15 +667,13 @@
         packed.set(idxData);
       }
       raw = new Uint8ClampedArray(npix * 4);
+      // 32-bit palette LUT: one store per pixel instead of four byte stores.
+      const pal32 = new Uint32Array(16);
+      new Uint8Array(pal32.buffer).set(pal);
+      const raw32 = new Uint32Array(raw.buffer);
       for (let i = 0; i < npix; i++) {
         const byte = packed[i >> 1];
-        const idx = (i & 1) ? (byte >> 4) : (byte & 0x0f);
-        const o = i * 4;
-        const p = idx * 4;
-        raw[o] = pal[p];
-        raw[o + 1] = pal[p + 1];
-        raw[o + 2] = pal[p + 2];
-        raw[o + 3] = pal[p + 3];
+        raw32[i] = pal32[(i & 1) ? (byte >> 4) : (byte & 0x0f)];
       }
     } else if (flags & PATCH_LZ4) {
       raw = new Uint8ClampedArray(rawLen);
@@ -681,6 +717,8 @@
           const w = JSON.parse(textDecoder.decode(body));
           state.session = w.session || '';
           state.agentVersion = w.version || '';
+          if (els.infoAgent) els.infoAgent.textContent = state.agentVersion || '–';
+          if (els.sessionInfo) els.sessionInfo.textContent = state.agentVersion ? 'agent ' + state.agentVersion : 'cloud desktop';
         } catch (e) { /* ignore */ }
         break;
       case VDS.CONFIG:
@@ -743,6 +781,9 @@
     sendKeyframeReq();
     armFirstFrameWatchdog();
     els.statRes.textContent = w + '×' + h;
+    if (els.infoRes) els.infoRes.textContent = w + '×' + h;
+    if (els.infoCodec) els.infoCodec.textContent = state.codec;
+    sendQuality();
     setStatus('ok', 'Connected');
   }
 
@@ -822,6 +863,334 @@
       }
     }
     scheduleCursorDraw();
+  }
+
+  /* ---------------- bridge: clipboard + file sharing ---------------- */
+
+  function toast(message, kind) {
+    if (!els.toasts) return;
+    const el = document.createElement('div');
+    el.className = 'toast' + (kind ? ' ' + kind : '');
+    el.textContent = message;
+    els.toasts.appendChild(el);
+    requestAnimationFrame(() => el.classList.add('show'));
+    setTimeout(() => {
+      el.classList.remove('show');
+      setTimeout(() => el.remove(), 250);
+    }, 2600);
+  }
+
+  async function bridgeFetch(path, options) {
+    const res = await fetch(BRIDGE_URL + path, Object.assign({ cache: 'no-store' }, options || {}));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  function setClipStatus(text) {
+    if (els.clipStatus) els.clipStatus.textContent = text || '';
+  }
+
+  async function pushClipboard(text) {
+    const res = await fetch(BRIDGE_URL + '/clipboard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    state.clipboard.lastRemote = text;
+  }
+
+  async function pullClipboard(manual) {
+    if (state.clipboard.busy) return '';
+    state.clipboard.busy = true;
+    try {
+      const data = await bridgeFetch('/clipboard');
+      const text = data.text || '';
+      if (text !== state.clipboard.lastRemote) {
+        state.clipboard.lastRemote = text;
+        if (els.clipText && document.activeElement !== els.clipText) els.clipText.value = text;
+        if (text) {
+          try {
+            await navigator.clipboard.writeText(text);
+          } catch (e) { /* clipboard-write needs focus/permission */ }
+          if (manual) toast('Copied remote clipboard to your computer', 'ok');
+        }
+        setClipStatus(text ? 'Remote clipboard · ' + text.length + ' chars' : 'Remote clipboard is empty');
+      } else if (manual) {
+        if (!text) {
+          toast('Remote clipboard is empty', 'warn');
+        } else {
+          try {
+            await navigator.clipboard.writeText(text);
+            toast('Copied remote clipboard to your computer', 'ok');
+          } catch (e) {
+            toast('Clipboard already in sync', 'ok');
+          }
+        }
+      }
+      return text;
+    } catch (e) {
+      setClipStatus('Clipboard bridge unavailable');
+      return '';
+    } finally {
+      state.clipboard.busy = false;
+    }
+  }
+
+  async function sendTextToRemote(text) {
+    if (!text) {
+      toast('Nothing to send', 'warn');
+      return false;
+    }
+    try {
+      await pushClipboard(text);
+      if (els.clipText) els.clipText.value = text;
+      setClipStatus('Remote clipboard · ' + text.length + ' chars');
+      toast('Sent to remote clipboard', 'ok');
+      return true;
+    } catch (e) {
+      toast('Failed to send clipboard', 'err');
+      return false;
+    }
+  }
+
+  async function sendPanelClipboard() {
+    let text = els.clipText ? els.clipText.value : '';
+    if (!text) {
+      try { text = await navigator.clipboard.readText(); } catch (e) { text = ''; }
+    }
+    await sendTextToRemote(text);
+  }
+
+  function startClipboardWatch() {
+    if (state.clipboard.timer) clearInterval(state.clipboard.timer);
+    state.clipboard.timer = window.setInterval(() => {
+      if (!state.clipboard.auto || document.hidden) return;
+      pullClipboard(false);
+    }, 1200);
+  }
+
+  function fmtSize(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function joinPath(base, name) {
+    if (!base) return name;
+    return base.replace(/\/+$/, '') + '/' + name;
+  }
+
+  async function loadFiles(path) {
+    if (!els.filesList) return;
+    try {
+      const q = path ? '?path=' + encodeURIComponent(path) : '';
+      const data = await bridgeFetch('/files' + q);
+      state.files.path = data.path;
+      state.files.parent = data.parent;
+      state.files.entries = data.entries || [];
+      if (els.filesPath) els.filesPath.textContent = data.path;
+      renderFiles();
+      try { localStorage.setItem('vdesk.files.path', data.path); } catch (e) { /* ignore */ }
+    } catch (e) {
+      els.filesList.textContent = '';
+      const empty = document.createElement('div');
+      empty.className = 'files-empty';
+      empty.textContent = 'Cannot read ' + (path || 'folder');
+      els.filesList.appendChild(empty);
+    }
+  }
+
+  function renderFiles() {
+    const list = els.filesList;
+    if (!list) return;
+    list.textContent = '';
+    if (!state.files.entries.length) {
+      const empty = document.createElement('div');
+      empty.className = 'files-empty';
+      empty.textContent = 'This folder is empty';
+      list.appendChild(empty);
+      return;
+    }
+    for (const entry of state.files.entries) {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+
+      const ico = document.createElement('span');
+      ico.className = 'file-ico';
+      ico.innerHTML = entry.dir
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+      row.appendChild(ico);
+
+      const name = document.createElement('button');
+      name.type = 'button';
+      name.className = 'file-name';
+      name.textContent = entry.name + (entry.link ? ' ↗' : '');
+      name.title = entry.name;
+      name.addEventListener('click', () => {
+        const full = joinPath(state.files.path, entry.name);
+        if (entry.dir) loadFiles(full);
+        else downloadFile(full);
+      });
+      row.appendChild(name);
+
+      const meta = document.createElement('span');
+      meta.className = 'file-meta';
+      meta.textContent = entry.dir ? 'folder' : fmtSize(entry.size);
+      row.appendChild(meta);
+
+      const actions = document.createElement('span');
+      actions.className = 'file-actions';
+      if (!entry.dir) {
+        const dl = document.createElement('button');
+        dl.type = 'button';
+        dl.title = 'Download';
+        dl.textContent = '↓';
+        dl.addEventListener('click', () => downloadFile(joinPath(state.files.path, entry.name)));
+        actions.appendChild(dl);
+      }
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.title = 'Delete';
+      del.textContent = '✕';
+      del.addEventListener('click', () => deleteFile(joinPath(state.files.path, entry.name), entry.name));
+      actions.appendChild(del);
+      row.appendChild(actions);
+
+      list.appendChild(row);
+    }
+  }
+
+  function downloadFile(path) {
+    const a = document.createElement('a');
+    a.href = BRIDGE_URL + '/files/download?path=' + encodeURIComponent(path);
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('Downloading ' + path.split('/').pop(), 'ok');
+  }
+
+  async function deleteFile(path, name) {
+    if (!window.confirm('Delete "' + name + '" from the remote desktop?')) return;
+    try {
+      await bridgeFetch('/files/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: path }),
+      });
+      toast('Deleted ' + name, 'ok');
+      loadFiles(state.files.path);
+    } catch (e) {
+      toast('Delete failed', 'err');
+    }
+  }
+
+  function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const dir = state.files.path || '/root/Desktop';
+    let index = 0;
+    const uploadNext = () => {
+      if (index >= files.length) {
+        if (els.uploadStatus) els.uploadStatus.textContent = 'Uploaded ' + files.length + ' file(s)';
+        toast('Uploaded ' + files.length + ' file(s) to ' + dir, 'ok');
+        loadFiles(dir);
+        return;
+      }
+      const file = files[index++];
+      const url = BRIDGE_URL + '/files/upload?path=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url, true);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && els.uploadStatus) {
+          els.uploadStatus.textContent = 'Uploading ' + file.name + ' · ' + Math.round((ev.loaded / ev.total) * 100) + '%';
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          uploadNext();
+        } else {
+          toast('Upload failed: ' + file.name, 'err');
+          uploadNext();
+        }
+      };
+      xhr.onerror = () => {
+        toast('Upload failed: ' + file.name, 'err');
+        uploadNext();
+      };
+      xhr.send(file);
+    };
+    uploadNext();
+  }
+
+  /* ---------------- quality presets ---------------- */
+
+  const QUALITY_PRESETS = {
+    auto: { crf: 22, mbps: 6 },
+    high: { crf: 20, mbps: 8 },
+    balanced: { crf: 26, mbps: 3 },
+    low: { crf: 34, mbps: 1 },
+  };
+
+  function sendQuality() {
+    if (!state.ready) return;
+    sendVds(VDS.SET_QUALITY, 0, 0, new Uint8Array([state.crf, state.maxrateMbps]));
+  }
+
+  function setQualityMode(mode) {
+    if (!QUALITY_PRESETS[mode]) mode = 'auto';
+    state.qualityMode = mode;
+    const preset = QUALITY_PRESETS[mode];
+    state.crf = preset.crf;
+    state.maxrateMbps = preset.mbps;
+    try { localStorage.setItem('vdesk.quality', mode); } catch (e) { /* ignore */ }
+    if (els.qualityGroup) {
+      els.qualityGroup.querySelectorAll('button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.quality === mode);
+      });
+    }
+    sendQuality();
+  }
+
+  /* ---------------- side panel ---------------- */
+
+  function setActiveTab(name) {
+    els.tabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
+    Object.keys(els.tabPanels).forEach((key) => {
+      const panel = els.tabPanels[key];
+      if (panel) panel.classList.toggle('active', key === name);
+    });
+    if (name === 'files' && !state.files.path) {
+      let start = '/root/Desktop';
+      try { start = localStorage.getItem('vdesk.files.path') || start; } catch (e) { /* ignore */ }
+      loadFiles(start);
+    }
+    if (name === 'clipboard') pullClipboard(false);
+  }
+
+  function openPanel(tab) {
+    if (els.panel.classList.contains('open') && els.panel.dataset.tab === tab) {
+      closePanel();
+      return;
+    }
+    els.panel.dataset.tab = tab;
+    els.panel.classList.add('open');
+    els.panel.setAttribute('aria-hidden', 'false');
+    setActiveTab(tab);
+    if (els.btnClipboard) els.btnClipboard.classList.toggle('active', tab === 'clipboard');
+    if (els.btnFiles) els.btnFiles.classList.toggle('active', tab === 'files');
+    if (els.btnSettings) els.btnSettings.classList.toggle('active', tab === 'settings');
+  }
+
+  function closePanel() {
+    els.panel.classList.remove('open');
+    els.panel.setAttribute('aria-hidden', 'true');
+    if (els.btnClipboard) els.btnClipboard.classList.remove('active');
+    if (els.btnFiles) els.btnFiles.classList.remove('active');
+    if (els.btnSettings) els.btnSettings.classList.remove('active');
   }
 
   /* ---------------- input: mouse / wheel / keyboard ---------------- */
@@ -1047,6 +1416,32 @@
     return 0;
   }
 
+  function isTypingTarget(t) {
+    if (!t || !t.tagName) return false;
+    const tag = t.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable;
+  }
+
+  function pasteFromLocal(e) {
+    // Read the computer clipboard, push it to the remote X clipboard, then
+    // send the V keypress (Ctrl is already held down on the remote side).
+    const ks = keysymFor(e) || 0x76;
+    state.suppressKeyUp.add(e.code);
+    (async () => {
+      let text = '';
+      try {
+        text = await navigator.clipboard.readText();
+      } catch (err) {
+        toast('Clipboard access blocked — use the Clipboard panel to paste', 'warn');
+      }
+      if (text) {
+        try { await pushClipboard(text); } catch (err) { /* bridge unavailable */ }
+      }
+      sendKey(ks, 1);
+      setTimeout(() => sendKey(ks, 0), 25);
+    })();
+  }
+
   function bindKeyboard() {
     window.addEventListener(
       'keydown',
@@ -1057,7 +1452,21 @@
           toggleFullscreen();
           return;
         }
+        if (isTypingTarget(e.target)) return;
+        if (e.key === 'Escape' && els.panel && els.panel.classList.contains('open')) {
+          closePanel();
+          return;
+        }
         if (!state.ready) return;
+        if (!e.repeat && (e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyV') {
+          e.preventDefault();
+          pasteFromLocal(e);
+          return;
+        }
+        if (!e.repeat && (e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyC') {
+          // Let the remote copy normally, then pull the X clipboard to the computer.
+          setTimeout(() => { pullClipboard(false); }, 220);
+        }
         if (e.repeat) {
           // The X server auto-repeats while the key stays down; re-sending
           // keydown for every browser repeat only wastes bandwidth.
@@ -1077,6 +1486,11 @@
       'keyup',
       (e) => {
         if (e.key === 'F11') return;
+        if (isTypingTarget(e.target)) return;
+        if (state.suppressKeyUp.has(e.code)) {
+          state.suppressKeyUp.delete(e.code);
+          return;
+        }
         if (!state.ready) return;
         let ks = state.pressedKeys.get(e.code);
         if (ks === undefined) {
@@ -1143,26 +1557,15 @@
   function bindUi() {
     els.btnFull.addEventListener('click', toggleFullscreen);
     document.addEventListener('fullscreenchange', () => {
-      els.btnFull.textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen';
-      els.btnFull.classList.toggle('active', !!document.fullscreenElement);
+      const on = !!document.fullscreenElement;
+      document.body.classList.toggle('fullscreen', on);
+      document.body.classList.remove('bar-visible');
+      els.btnFull.classList.toggle('active', on);
       setTimeout(fit, 60);
     });
-
-    let statsVisible = true;
-    try {
-      statsVisible = localStorage.getItem('vdesk.stats') !== '0';
-    } catch (e) { /* ignore */ }
-    const applyStats = () => {
-      els.stats.classList.toggle('hidden', !statsVisible);
-      els.btnStats.classList.toggle('active', statsVisible);
-    };
-    applyStats();
-    els.btnStats.addEventListener('click', () => {
-      statsVisible = !statsVisible;
-      try {
-        localStorage.setItem('vdesk.stats', statsVisible ? '1' : '0');
-      } catch (e) { /* ignore */ }
-      applyStats();
+    document.addEventListener('mousemove', (e) => {
+      if (!document.fullscreenElement) return;
+      document.body.classList.toggle('bar-visible', e.clientY <= 6);
     });
 
     els.btnLogout.addEventListener('click', () => {
@@ -1182,15 +1585,122 @@
       }
     });
 
+    // ----- side panel -----
+    if (els.btnClipboard) els.btnClipboard.addEventListener('click', () => openPanel('clipboard'));
+    if (els.btnFiles) els.btnFiles.addEventListener('click', () => openPanel('files'));
+    if (els.btnSettings) els.btnSettings.addEventListener('click', () => openPanel('settings'));
+    if (els.panelClose) els.panelClose.addEventListener('click', closePanel);
+    els.tabs.forEach((t) => t.addEventListener('click', () => {
+      els.panel.dataset.tab = t.dataset.tab;
+      setActiveTab(t.dataset.tab);
+      if (els.btnClipboard) els.btnClipboard.classList.toggle('active', t.dataset.tab === 'clipboard');
+      if (els.btnFiles) els.btnFiles.classList.toggle('active', t.dataset.tab === 'files');
+      if (els.btnSettings) els.btnSettings.classList.toggle('active', t.dataset.tab === 'settings');
+    }));
+
+    // ----- clipboard -----
+    if (els.clipSend) els.clipSend.addEventListener('click', sendPanelClipboard);
+    if (els.clipPull) els.clipPull.addEventListener('click', () => pullClipboard(true));
+    if (els.clipAuto) {
+      try { els.clipAuto.checked = localStorage.getItem('vdesk.clipauto') !== '0'; } catch (e) { /* ignore */ }
+      state.clipboard.auto = els.clipAuto.checked;
+      els.clipAuto.addEventListener('change', () => {
+        state.clipboard.auto = els.clipAuto.checked;
+        try { localStorage.setItem('vdesk.clipauto', els.clipAuto.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+      });
+    }
+    startClipboardWatch();
+
+    // ----- files -----
+    if (els.filesRefresh) els.filesRefresh.addEventListener('click', () => loadFiles(state.files.path || '/root/Desktop'));
+    if (els.filesUp) els.filesUp.addEventListener('click', () => { if (state.files.parent) loadFiles(state.files.parent); });
+    if (els.filesUpload) els.filesUpload.addEventListener('click', () => { if (els.fileInput) els.fileInput.click(); });
+    if (els.fileInput) els.fileInput.addEventListener('change', () => {
+      uploadFiles(els.fileInput.files);
+      els.fileInput.value = '';
+    });
+    if (els.filesMkdir) els.filesMkdir.addEventListener('click', async () => {
+      const name = window.prompt('Folder name');
+      if (!name) return;
+      try {
+        await bridgeFetch('/files/mkdir', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: joinPath(state.files.path || '/root/Desktop', name) }),
+        });
+        loadFiles(state.files.path || '/root/Desktop');
+      } catch (e) {
+        toast('Could not create folder', 'err');
+      }
+    });
+
+    // drag & drop upload
+    let dragDepth = 0;
+    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      if (els.dropOverlay) els.dropOverlay.classList.remove('hidden');
+    });
+    window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    window.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth && els.dropOverlay) els.dropOverlay.classList.add('hidden');
+    });
+    window.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      if (els.dropOverlay) els.dropOverlay.classList.add('hidden');
+      uploadFiles(e.dataTransfer.files);
+    });
+
+    // ----- settings -----
+    if (els.qualityGroup) {
+      els.qualityGroup.querySelectorAll('button').forEach((b) => {
+        b.addEventListener('click', () => setQualityMode(b.dataset.quality));
+      });
+    }
+    let savedQuality = 'auto';
+    try { savedQuality = localStorage.getItem('vdesk.quality') || 'auto'; } catch (e) { /* ignore */ }
+    state.qualityMode = QUALITY_PRESETS[savedQuality] ? savedQuality : 'auto';
+    const preset = QUALITY_PRESETS[state.qualityMode];
+    state.crf = preset.crf;
+    state.maxrateMbps = preset.mbps;
+    if (els.qualityGroup) {
+      els.qualityGroup.querySelectorAll('button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.quality === state.qualityMode);
+      });
+    }
+
+    let statsVisible = true;
+    try { statsVisible = localStorage.getItem('vdesk.stats') !== '0'; } catch (e) { /* ignore */ }
+    const applyStats = () => {
+      els.stats.classList.toggle('hidden', !statsVisible);
+      if (els.statsToggle) els.statsToggle.checked = statsVisible;
+    };
+    applyStats();
+    if (els.statsToggle) {
+      els.statsToggle.addEventListener('change', () => {
+        statsVisible = els.statsToggle.checked;
+        try { localStorage.setItem('vdesk.stats', statsVisible ? '1' : '0'); } catch (e) { /* ignore */ }
+        applyStats();
+      });
+    }
+
     if (window.ResizeObserver) {
       const ro = new ResizeObserver(() => fit());
       ro.observe(els.stage);
     }
     window.addEventListener('resize', fit);
 
-    // Adaptive quality: nudge CRF / max bitrate towards the measured link.
+    // Adaptive quality: nudge CRF / max bitrate towards the measured link
+    // (only in Auto mode; manual presets stay where the user put them).
     setInterval(() => {
       if (!state.ready || !state.wsOpen || state.paused) return;
+      if (state.qualityMode !== 'auto') return;
       const q = state.decoder ? state.decoder.decodeQueueSize : 0;
       const rtt = state.rtt || 0;
       let crf = state.crf;
@@ -1205,7 +1715,7 @@
       if (crf !== state.crf || mbps !== state.maxrateMbps) {
         state.crf = crf;
         state.maxrateMbps = mbps;
-        sendVds(VDS.SET_QUALITY, 0, 0, new Uint8Array([crf, mbps]));
+        sendQuality();
       }
     }, 2000);
 
@@ -1223,6 +1733,7 @@
       const kbps = ((state.byteCount - first.bytes) * 8) / dt / 1000;
       els.statFps.textContent = frames > 0 ? (fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1)) : '0';
       els.statKbps.textContent = String(Math.round(kbps));
+      if (els.infoFrames) els.infoFrames.textContent = String(state.framesTotal);
     }, 500);
   }
 
