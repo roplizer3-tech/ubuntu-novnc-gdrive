@@ -403,7 +403,9 @@ def restore(display: str | None = None) -> int:
             continue
         env = dict(env_base)
         for key, val in (entry.get("env") or {}).items():
-            if key in KEEP_ENV:
+            # Current session env wins (DISPLAY/DBUS address are new each boot);
+            # only carry over variables the new session does not define.
+            if key in KEEP_ENV and key not in env:
                 env[key] = val
         cwd = entry.get("cwd") or None
         if cwd and not os.path.isdir(cwd):

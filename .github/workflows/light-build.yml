@@ -149,7 +149,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             pgrep -f "session-keeper.py --daemon" >/dev/null
-            setsid xfce4-terminal --working-directory=/root </dev/null >/dev/null 2>&1 &
+            DISPLAY=:1 XDG_RUNTIME_DIR=/tmp/runtime-root setsid xfce4-terminal --working-directory=/root </dev/null >/dev/null 2>&1 &
             sleep 6
             DISPLAY=:1 wmctrl -l -G -p || true
             DISPLAY=:1 python3 /system-init/scripts/session-keeper.py --snapshot
