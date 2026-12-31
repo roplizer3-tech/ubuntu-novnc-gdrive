@@ -65,7 +65,7 @@ RUN set -eux; \
       gnome-keyring libsecret-1-0 libsecret-tools fonts-dejavu-core fonts-noto-core \
       xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-session xfce4-appfinder xfce4-terminal \
       thunar tumbler xvfb libx264-164 liblz4-1 libxdamage1 libxfixes3 libxtst6 libxext6 libx11-6 \
-      picom rofi fonts-jetbrains-mono; \
+      picom rofi wmctrl fonts-jetbrains-mono; \
     sed -i 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/; s/# ar_EG.UTF-8 UTF-8/ar_EG.UTF-8 UTF-8/' /etc/locale.gen; \
     locale-gen; \
     rm -rf /var/lib/apt/lists/*
@@ -146,6 +146,7 @@ RUN set -eux; \
     cp /ctx/scripts/start-tailscale.sh /system-init/scripts/start-tailscale.sh; \
     cp /ctx/scripts/entrypoint.sh /system-init/scripts/entrypoint.sh; \
     cp /ctx/scripts/etc-persist.py /system-init/scripts/etc-persist.py; \
+    cp /ctx/scripts/session-keeper.py /system-init/scripts/session-keeper.py; \
     cp /ctx/scripts/apply-miserable-ui.sh /system-init/scripts/apply-miserable-ui.sh; \
     cp /ctx/scripts/ui-guard.py /system-init/scripts/ui-guard.py; \
     cp /ctx/gateway/nginx.conf.template /system-init/gateway/nginx.conf.template; \
@@ -178,7 +179,7 @@ RUN set -eux; \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v7.2.0-light" > /system-init/.image_version; \
+    echo "v7.3.0-light" > /system-init/.image_version; \
     chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py; \
     ln -sfn /system-init/bin/systemctl /usr/bin/systemctl; \
     ln -sfn /system-init/bin/busctl /usr/bin/busctl; \

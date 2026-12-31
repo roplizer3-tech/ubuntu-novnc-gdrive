@@ -446,6 +446,10 @@ cleanup() {
   if [ -n "${WATCHDOG_PID:-}" ]; then
     kill "$WATCHDOG_PID" 2>/dev/null || true
   fi
+  if [ -x /system-init/scripts/session-keeper.py ] && [ -S /tmp/.X11-unix/X1 ]; then
+    DISPLAY=:1 XDG_RUNTIME_DIR=/tmp/runtime-root \
+      python3 /system-init/scripts/session-keeper.py --snapshot >/dev/null 2>&1 || true
+  fi
   if [ "${BACKUP_ENABLED_EFFECTIVE:-true}" = "true" ]; then
     /system-init/scripts/telegram-persist.sh backup || true
   fi

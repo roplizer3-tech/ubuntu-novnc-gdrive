@@ -29,11 +29,11 @@ jobs:
           gcc -O2 -Wall -Wextra -o /tmp/test_palette vdesk/tools/test_palette.c
           /tmp/test_palette
 
-      - name: etc-persist unit tests
+      - name: persistence + session unit tests
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-pytest
-          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests/test_etc_persist.py -q
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests/test_etc_persist.py tests/test_session_keeper.py -q
 
       - name: Build light image
         run: |
@@ -64,7 +64,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v7.2.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v7.3.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -142,6 +142,41 @@ jobs:
             echo PERSISTENCE_OK
           '
           docker logs ci-light | tail -25
+
+      - name: Session restore test (open app survives restart)
+        run: |
+          set -euo pipefail
+          docker exec ci-light bash -c '
+            set -e
+            pgrep -f "session-keeper.py --daemon" >/dev/null
+            setsid xfce4-terminal --working-directory=/root </dev/null >/dev/null 2>&1 &
+            sleep 6
+            DISPLAY=:1 wmctrl -l -G -p || true
+            DISPLAY=:1 python3 /system-init/scripts/session-keeper.py --snapshot
+            test -f /persist/session/session.json
+            grep -q "xfce4-terminal" /persist/session/session.json
+            echo SESSION_SNAPSHOT_OK
+          '
+          docker restart ci-light
+          READY=0
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/ || true)
+            if [ "$code" = "302" ]; then READY=1; break; fi
+            sleep 2
+          done
+          if [ "$READY" != "1" ]; then
+            echo "ERROR: container did not come back after restart"
+            docker logs ci-light | tail -60
+            exit 1
+          fi
+          docker exec ci-light bash -c '
+            set -e
+            for i in $(seq 1 45); do pgrep -x xfce4-terminal >/dev/null && break; sleep 2; done
+            pgrep -x xfce4-terminal
+            DISPLAY=:1 python3 /system-init/scripts/session-keeper.py --status || true
+            echo SESSION_RESTORE_OK
+          '
+          docker logs ci-light | tail -15
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push'
