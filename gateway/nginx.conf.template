@@ -1,4 +1,7 @@
-user www-data;
+# Workers run as root: this is a single-user desktop container where the
+# session, agent and bridge are root, and X-Accel downloads must read files
+# under /root (mode 700). A www-data worker would get 403 on every download.
+user root;
 worker_processes 1;
 worker_rlimit_nofile 4096;
 pid /run/nginx.pid;
