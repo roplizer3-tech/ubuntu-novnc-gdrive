@@ -3,6 +3,14 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v7.4.0-light — Redesigned vdesk UI, native clipboard sync, file sharing, faster patches (delivered)
+
+- **UI:** glass toolbar with status pill, live stats, Clipboard/Files/Settings buttons, fullscreen auto-hide bar, right side panel (tabs), toast notifications, drag & drop overlay and a redesigned login page. Settings adds stream-quality presets (Auto/High/Balanced/Low) and a connection info panel.
+- **Clipboard bridge (`desk_bridge.py`, 127.0.0.1:6095 behind Nginx cookie auth):** `GET/POST /clipboard` reads/writes the X clipboard via `xclip`; client supports native Ctrl+C / Ctrl+V (and Ctrl+Shift+C/V for terminals), auto-sync polling every 1.2 s, plus manual panel buttons.
+- **File sharing:** `GET /files`, `GET /files/download`, `POST /files/upload` (streamed, progress), `POST /files/mkdir`, `POST /files/delete`; client Files panel browses `/root/Desktop` (any path), uploads via picker or drag & drop anywhere on the desktop, downloads with one click.
+- **Speed:** palette patch decoding uses a 32-bit LUT (one store per pixel); quality presets sent through `SET_QUALITY`; adaptive controller only runs in Auto mode.
+- **Tests/CI:** 4 new desk_bridge pytest cases (35 total); CI verifies the bridge through Nginx login cookie (upload/download/clipboard round trip, `BRIDGE_OK`) in addition to smoke, persistence and session restore.
+
 ## 0. v7.3.0-light — Live session restore (open apps, browser tabs, running services) (delivered)
 
 - **`session-keeper.py`** runs inside the XFCE session: every 5 s (and on shutdown from the entrypoint) it snapshots the windows open on `:1` (`wmctrl -l -G -p`) with command line, working directory, geometry/workspace and safe env, plus the active systemd units, to `/persist/session/session.json`.
