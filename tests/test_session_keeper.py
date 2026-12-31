@@ -24,32 +24,25 @@ def _load():
     return mod
 
 
-def test_parse_wmctrl_pid_before_host():
+def test_parse_wmctrl_real_format():
     sk = _load()
     out = (
-        "0x03a00003  0 100 120 800 600  4242 hostname Terminal - bash\n"
-        "0x03a00004  1 -1  -1  640 480  5151 hostname Firefox\n"
+        "0x01e00003  0 673 4 103 854 524 245546f20097 Terminal\n"
+        "0x01400003 -1 611 0 0 1280 27 245546f20097 xfce4-panel\n"
+        "0x0120001b -1 625 0 0 1280 720 245546f20097 Desktop\n"
         "garbage line\n"
-        "0x03a00005  0 10 10 100 100 notapid host title\n"
+        "0x03a00005  0 10 10 100 100 notanumber host title\n"
     )
     wins = sk.parse_wmctrl(out)
-    assert len(wins) == 2
+    assert len(wins) == 3
     assert wins[0] == {
-        "id": "0x03a00003", "desktop": 0, "x": 100, "y": 120, "w": 800, "h": 600,
-        "pid": 4242, "host": "hostname", "title": "Terminal - bash",
+        "id": "0x01e00003", "desktop": 0, "pid": 673,
+        "x": 4, "y": 103, "w": 854, "h": 524,
+        "host": "245546f20097", "title": "Terminal",
     }
-    assert wins[1]["desktop"] == 1
-    assert wins[1]["pid"] == 5151
-
-
-def test_parse_wmctrl_host_before_pid():
-    sk = _load()
-    out = "0x04a00001  2 10 20 640 480 hostname 777 Title here\n"
-    wins = sk.parse_wmctrl(out)
-    assert len(wins) == 1
-    assert wins[0]["pid"] == 777
-    assert wins[0]["host"] == "hostname"
-    assert wins[0]["title"] == "Title here"
+    assert wins[1]["desktop"] == -1 and wins[1]["pid"] == 611
+    assert wins[1]["w"] == 1280 and wins[1]["h"] == 27
+    assert wins[2]["pid"] == 625
 
 
 def test_build_restore_cmd_chromium_and_terminal():
@@ -94,7 +87,7 @@ def test_snapshot_captures_open_window(tmp_path, monkeypatch):
     sk = _load()
     sleeper = subprocess.Popen(["sleep", "30"])
     try:
-        windows = f"0x03a00003  0 10 20 500 400  {sleeper.pid} host Sleep Window"
+        windows = f"0x03a00003  0 {sleeper.pid} 10 20 500 400 host Sleep Window"
         fake = _make_fake_wmctrl(tmp_path, windows)
         monkeypatch.setenv("WMCTRL_BIN", str(fake))
         monkeypatch.setattr(sk, "WMCTRL", str(fake))

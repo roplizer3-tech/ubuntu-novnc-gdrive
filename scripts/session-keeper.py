@@ -170,8 +170,7 @@ def _is_skipped(cmdline: list[str]) -> bool:
 def parse_wmctrl(text: str) -> list[dict]:
     """Parse `wmctrl -l -G -p` output into window dicts.
 
-    Expected columns: id desktop x y w h pid host title...  (host/pid order
-    is accepted in either order to stay compatible across wmctrl builds).
+    wmctrl prints: <id> <desktop> <pid> <x> <y> <w> <h> <host> <title...>
     """
     windows: list[dict] = []
     for line in text.splitlines():
@@ -179,27 +178,22 @@ def parse_wmctrl(text: str) -> list[dict]:
         if not line.strip():
             continue
         parts = line.split(None, 8)
-        if len(parts) < 9:
+        if len(parts) < 8:
             continue
-        wid, desktop, x, y, w, h = parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]
+        wid, desktop, pid, x, y, w, h = parts[:7]
         try:
             entry = {
                 "id": wid,
                 "desktop": int(desktop),
+                "pid": int(pid),
                 "x": int(x), "y": int(y), "w": int(w), "h": int(h),
+                "host": parts[7] if len(parts) > 7 else "",
+                "title": parts[8] if len(parts) > 8 else "",
             }
         except ValueError:
             continue
-        # parts[6] and parts[7] are pid and host in some order
-        if parts[6].isdigit():
-            entry["pid"] = int(parts[6])
-            entry["host"] = parts[7]
-        elif parts[7].isdigit():
-            entry["pid"] = int(parts[7])
-            entry["host"] = parts[6]
-        else:
+        if entry["pid"] <= 0:
             continue
-        entry["title"] = parts[8] if len(parts) > 8 else ""
         windows.append(entry)
     return windows
 
@@ -320,7 +314,22 @@ def load_snapshot() -> dict | None:
 
 def build_restore_cmd(entry: dict) -> list[str]:
     """Return the command line used to relaunch a saved window entry."""
-    cmd = list(entry.get("cmdline") or [])
+    raw = list(entry.get("cmdline") or [])
+    if not raw:
+        return []
+    # Drop session-manager client ids from the previous boot (stale).
+    cmd: list[str] = []
+    skip_next = False
+    for arg in raw:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "--sm-client-id":
+            skip_next = True
+            continue
+        if arg.startswith("--sm-client-id="):
+            continue
+        cmd.append(arg)
     if not cmd:
         return []
     base = _basename(cmd[0])
