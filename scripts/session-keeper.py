@@ -526,8 +526,15 @@ def run_daemon() -> int:
 
     # Wait for --restore to finish (it runs at session start) so the first
     # snapshot never overwrites the saved session with an empty window list.
-    deadline = time.time() + 90.0
-    while not stopping and not os.path.exists(RESTORE_FLAG) and time.time() < deadline:
+    # Only a flag written during this boot counts (docker restart keeps /run).
+    started_at = time.time()
+    deadline = started_at + 90.0
+    while not stopping and time.time() < deadline:
+        try:
+            if os.path.exists(RESTORE_FLAG) and os.path.getmtime(RESTORE_FLAG) >= started_at - 1.0:
+                break
+        except OSError:
+            pass
         time.sleep(0.2)
 
     while not stopping:

@@ -4,6 +4,7 @@ set -euo pipefail
 BOOT_START="$SECONDS"
 echo "[entrypoint] Booting container..."
 mkdir -p /run/secrets /run/cproc /run/gateway /run/persist-meta /persist /run/systemd-user-pids /var/log/systemd-user
+rm -f /run/session-restore-done /run/session-keeper.pid /run/session-keeper.out 2>/dev/null || true
 chmod 700 /run/secrets
 chmod 755 /run/cproc
 chown root:www-data /run/gateway
