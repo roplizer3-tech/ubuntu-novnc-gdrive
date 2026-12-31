@@ -7,79 +7,89 @@
   <title>vdesk — تسجيل الدخول إلى سطح المكتب</title>
   <style>
     :root {
-      --bg: #06080f;
-      --panel: rgba(15, 20, 33, .86);
-      --panel-2: #121829;
-      --border: rgba(148, 163, 210, .16);
+      --bg: #05060c;
+      --panel: rgba(16, 20, 36, .82);
+      --border: rgba(148, 163, 210, .14);
       --border-strong: rgba(148, 163, 210, .28);
-      --text: #e8ecf7;
-      --muted: #8c96ad;
+      --text: #e9edfa;
+      --muted: #7f89a6;
       --accent: #7aa2f7;
       --accent-2: #5b84e6;
-      --accent-3: #6ee7f9;
-      --danger: #fb7185;
-      --ok: #34d399;
+      --accent-3: #7dcfff;
+      --accent-4: #bb9af7;
+      --danger: #f87171;
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
     body {
-      background:
-        radial-gradient(1000px 560px at 82% -10%, rgba(122, 162, 247, .16), transparent 62%),
-        radial-gradient(760px 460px at 8% 112%, rgba(110, 231, 249, .10), transparent 60%),
-        var(--bg);
+      background: var(--bg);
       color: var(--text);
-      font-family: Inter, "Segoe UI", system-ui, -apple-system, Tahoma, Arial, sans-serif;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Tahoma, Arial, sans-serif;
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 24px;
       min-height: 100vh;
       -webkit-font-smoothing: antialiased;
+      overflow: hidden;
     }
     body::before {
       content: "";
       position: fixed;
+      inset: -25%;
+      background:
+        radial-gradient(38% 38% at 18% 8%, rgba(122, 162, 247, .20), transparent 62%),
+        radial-gradient(32% 32% at 86% 16%, rgba(187, 154, 247, .15), transparent 62%),
+        radial-gradient(46% 46% at 52% 108%, rgba(125, 207, 255, .13), transparent 64%);
+      filter: blur(10px);
+      pointer-events: none;
+    }
+    body::after {
+      content: "";
+      position: fixed;
       inset: 0;
       background-image:
-        linear-gradient(rgba(255, 255, 255, .022) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, .022) 1px, transparent 1px);
+        linear-gradient(rgba(255, 255, 255, .02) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, .02) 1px, transparent 1px);
       background-size: 44px 44px;
-      mask-image: radial-gradient(circle at 50% 50%, black 15%, transparent 75%);
+      mask-image: radial-gradient(circle at 50% 50%, black 10%, transparent 72%);
+      -webkit-mask-image: radial-gradient(circle at 50% 50%, black 10%, transparent 72%);
       pointer-events: none;
     }
     .card {
       position: relative;
+      z-index: 1;
       width: 100%;
-      max-width: 430px;
-      background: var(--panel);
+      max-width: 440px;
+      background: linear-gradient(180deg, rgba(24, 30, 54, .88), rgba(12, 16, 30, .92));
       border: 1px solid var(--border);
-      border-radius: 22px;
-      padding: 32px 30px 26px;
-      box-shadow: 0 30px 90px rgba(0, 0, 0, .55), 0 0 70px rgba(122, 162, 247, .06);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      border-radius: 26px;
+      padding: 34px 30px 26px;
+      box-shadow: 0 40px 120px rgba(0, 0, 0, .65), 0 0 90px rgba(122, 162, 247, .07);
+      backdrop-filter: saturate(140%) blur(18px);
+      -webkit-backdrop-filter: saturate(140%) blur(18px);
     }
     .brand { display: flex; align-items: center; gap: 13px; margin-bottom: 22px; }
     .logo {
-      width: 48px; height: 48px; border-radius: 14px; flex: 0 0 auto;
+      width: 50px; height: 50px; border-radius: 15px; flex: 0 0 auto;
       display: grid; place-items: center;
-      background: linear-gradient(135deg, var(--accent-3), var(--accent));
-      color: #071018;
-      box-shadow: 0 10px 28px rgba(122, 162, 247, .30);
+      background: linear-gradient(135deg, var(--accent-3), var(--accent) 55%, var(--accent-4));
+      color: #061018;
+      box-shadow: 0 10px 30px rgba(122, 162, 247, .35);
     }
-    .logo svg { width: 26px; height: 26px; }
+    .logo svg { width: 27px; height: 27px; }
     h1 { font-size: 20px; margin: 0; font-weight: 750; letter-spacing: -.2px; }
-    .sub { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
-    .desc { color: var(--muted); font-size: 13.5px; line-height: 1.8; margin: 0 0 20px; }
+    .sub { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+    .desc { color: var(--muted); font-size: 13px; line-height: 1.8; margin: 0 0 20px; }
     label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 7px; }
     .pw-wrap { position: relative; }
     input[type="password"], input[type="text"] {
       width: 100%;
-      padding: 14px 15px;
-      padding-left: 64px;
-      border-radius: 13px;
+      padding: 15px 16px;
+      padding-left: 66px;
+      border-radius: 14px;
       border: 1px solid var(--border);
-      background: rgba(6, 9, 16, .65);
+      background: rgba(6, 9, 16, .62);
       color: var(--text);
       font-size: 15px;
       outline: none;
@@ -88,7 +98,7 @@
       direction: ltr;
     }
     input::placeholder { color: #5d6780; }
-    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(122, 162, 247, .18); }
+    input:focus { border-color: rgba(122, 162, 247, .7); box-shadow: 0 0 0 3px rgba(122, 162, 247, .16); }
     .toggle {
       position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
       background: transparent; border: 0; color: var(--muted); cursor: pointer;
@@ -97,27 +107,28 @@
     .toggle:hover { color: var(--text); background: rgba(255, 255, 255, .06); }
     button.submit {
       width: 100%; margin-top: 16px; padding: 14px 16px;
-      border: 0; border-radius: 13px; cursor: pointer;
-      background: linear-gradient(135deg, var(--accent-3), var(--accent));
-      color: #071018; font-weight: 750; font-size: 15px;
-      box-shadow: 0 10px 26px rgba(122, 162, 247, .25);
+      border: 0; border-radius: 14px; cursor: pointer;
+      background: linear-gradient(135deg, var(--accent-3), var(--accent) 55%, var(--accent-4));
+      color: #061018; font-weight: 750; font-size: 15px;
+      box-shadow: 0 12px 30px rgba(122, 162, 247, .28);
       transition: transform .08s, filter .15s;
     }
     button.submit:hover { filter: brightness(1.06); }
     button.submit:active { transform: translateY(1px); }
     .error {
       display: flex; gap: 8px; align-items: center;
-      background: rgba(251, 113, 133, .10);
-      border: 1px solid rgba(251, 113, 133, .35);
-      color: #ffc2cc; border-radius: 11px;
+      background: rgba(248, 113, 113, .10);
+      border: 1px solid rgba(248, 113, 113, .35);
+      color: #ffc2cc; border-radius: 12px;
       padding: 10px 12px; font-size: 13px; margin-bottom: 15px;
     }
     .hint { margin: 16px 0 0; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.7; }
-    .features { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 18px; }
+    .features { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 20px; }
     .chip {
       font-size: 11.5px; color: #c7d2fe; background: rgba(122, 162, 247, .09);
       border: 1px solid rgba(122, 162, 247, .22); padding: 5px 11px; border-radius: 999px;
     }
+    .chip:nth-child(2n) { color: #d8c7ff; background: rgba(187, 154, 247, .09); border-color: rgba(187, 154, 247, .25); }
   </style>
 </head>
 <body>
@@ -147,7 +158,8 @@
     </form>
     <div class="features">
       <span class="chip">نسخ ولصق مباشر</span>
-      <span class="chip">مشاركة ملفات</span>
+      <span class="chip">سجل الحافظة</span>
+      <span class="chip">رفع مُجزّأ للملفات</span>
       <span class="chip">H.264 · WebCodecs</span>
       <span class="chip">اتصال فوري</span>
     </div>

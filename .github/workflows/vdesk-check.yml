@@ -43,7 +43,7 @@ jobs:
         run: |
           gcc --version | head -1
           gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /tmp/vdesk-agent vdesk/src/vdesk-agent.c \
-            -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"7.5.0"'
+            -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"8.0.0"'
           ls -la /tmp/vdesk-agent
 
       - name: Runtime smoke test under Xvfb

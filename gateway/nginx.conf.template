@@ -121,6 +121,17 @@ http {
             proxy_send_timeout 3600s;
         }
 
+        # Internal target for X-Accel-Redirect downloads: the bridge hands the
+        # file path to Nginx, which streams it with sendfile and serves Range
+        # requests. Only reachable through an authenticated /desk/bridge call.
+        location /_files_internal/ {
+            internal;
+            alias /;
+            sendfile on;
+            tcp_nopush on;
+            tcp_nodelay on;
+        }
+
         location @login_redirect {
             return 302 /login?next=$request_uri;
         }

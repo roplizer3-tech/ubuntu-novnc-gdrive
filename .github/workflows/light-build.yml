@@ -64,7 +64,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v7.5.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v8.0.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -206,7 +206,8 @@ jobs:
             test "$code" = "302"
             curl -s -c /tmp/cj -o /dev/null -X POST -d "password=citestpass&next=/desk/" http://127.0.0.1:6080/login
             curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/healthz | grep -q "\"ok\":true"
-            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/ | grep -q "btnFiles"
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/ | grep -q "tab-files"
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/ | grep -q "clipHistory"
             curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/app.js | grep -q "/desk/bridge"
             echo "bridge-from-computer" > /tmp/bridge-upload.txt
             curl -sf -b /tmp/cj -X POST --data-binary @/tmp/bridge-upload.txt "http://127.0.0.1:6080/desk/bridge/files/upload?path=%2Froot%2FDesktop&name=bridge-test.txt" | grep -q "\"ok\":true"
@@ -216,6 +217,22 @@ jobs:
             curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"text\":\"clip-test-123\"}" http://127.0.0.1:6080/desk/bridge/clipboard | grep -q "\"ok\":true"
             sleep 1
             curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/clipboard | grep -q "clip-test-123"
+            # v8 chunked upload: init -> 2 chunks (out of order) -> finish
+            head -c 1500000 /dev/urandom > /tmp/chunk-src.bin
+            init=$(curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"dir\":\"/root/Desktop\",\"name\":\"chunked.bin\",\"size\":1500000}" http://127.0.0.1:6080/desk/bridge/files/upload/init)
+            uid=$(echo "$init" | python3 -c "import sys,json;print(json.load(sys.stdin)[\"id\"])")
+            dd if=/tmp/chunk-src.bin bs=1048576 skip=0 count=1 of=/tmp/c0.bin 2>/dev/null
+            dd if=/tmp/chunk-src.bin bs=1048576 skip=1 count=1 of=/tmp/c1.bin 2>/dev/null
+            curl -sf -b /tmp/cj -X PUT --data-binary @/tmp/c1.bin "http://127.0.0.1:6080/desk/bridge/files/upload/chunk?id=$uid&offset=1048576" | grep -q "\"ok\":true"
+            curl -sf -b /tmp/cj -X PUT --data-binary @/tmp/c0.bin "http://127.0.0.1:6080/desk/bridge/files/upload/chunk?id=$uid&offset=0" | grep -q "\"ok\":true"
+            curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"id\":\"$uid\"}" http://127.0.0.1:6080/desk/bridge/files/upload/finish | grep -q "\"ok\":true"
+            cmp /tmp/chunk-src.bin /root/Desktop/chunked.bin
+            # rename + download through Nginx X-Accel-Redirect
+            curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"path\":\"/root/Desktop/chunked.bin\",\"name\":\"chunked-renamed.bin\"}" http://127.0.0.1:6080/desk/bridge/files/rename | grep -q "\"ok\":true"
+            test -f /root/Desktop/chunked-renamed.bin
+            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files/download?path=%2Froot%2FDesktop%2Fchunked-renamed.bin" -o /tmp/dl.bin
+            cmp /tmp/chunk-src.bin /tmp/dl.bin
+            grep -q "_files_internal" /etc/nginx/nginx.conf
             echo BRIDGE_OK
           '
 
@@ -224,10 +241,11 @@ jobs:
           set -euo pipefail
           docker exec ci-light bash -c '
             set -e
-            ! grep -q "btnClipboard" /system-init/vdesk/web/index.html
-            ! grep -q "tab-clipboard" /system-init/vdesk/web/index.html
+            grep -q "tab-clipboard" /system-init/vdesk/web/index.html
+            grep -q "clipHistory" /system-init/vdesk/web/index.html
             grep -q "CLIPBOARD_SET" /system-init/vdesk/web/app.js
-            grep -q "CLIPBOARD_GET" /system-init/vdesk/web/app.js
+            grep -q "CLIP_PICK" /system-init/vdesk/web/app.js
+            grep -q "VDS.STATS" /system-init/vdesk/web/app.js
             echo UI_CLIPBOARD_OK
           '
           docker cp vdesk/tools/ws_smoke.py ci-light:/tmp/ws_smoke.py

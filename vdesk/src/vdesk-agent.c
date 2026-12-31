@@ -24,9 +24,12 @@
  *   0x15 CLIPBOARD UTF-8 text of the X11 CLIPBOARD selection. Sent when another
  *                  application copies something (flags=0, broadcast) or as a
  *                  direct reply to CLIPBOARD_GET (flags=1, requester only).
+ *   0x08 STATS     JSON once per second {"fps":..,"kbps":..,"enc":..,"q":..,"clients":..}
+ *   0x1B CLIP_HISTORY JSON {"items":[{"i":0,"src":"desktop|browser","ts":ms,"len":N,"preview":"..."}]}
+ *                  (previews only; the full text stays on the agent)
  *
  * Client -> server types:
- *   0x10 HELLO     JSON {"proto":1,...}
+ *   0x10 HELLO     JSON {"proto":2,...}
  *   0x11 INPUT     [u8 kind] ... kind 1 move: [u16 x][u16 y]
  *                                 kind 2 button: [u8 button][u8 down][u16 x][u16 y]
  *                                 kind 3 key: [u8 down][u16 rsv][u32 keysym]
@@ -35,6 +38,9 @@
  *   0x14 PING      opaque 8-byte payload (echoed in PONG)
  *   0x16 CLIPBOARD_SET UTF-8 text -> becomes the X11 CLIPBOARD + PRIMARY selection
  *   0x17 CLIPBOARD_GET empty -> agent re-reads CLIPBOARD and replies with 0x15
+ *   0x18 FLOW      [u8 level] client backpressure: 0=ok, 1=busy, 2=stalled
+ *   0x1C CLIP_PICK [u8 index] activate a clipboard-history entry (sets + broadcasts it)
+ *   0x1D CLIP_CLEAR empty -> forget the clipboard history
  */
 
 #define _GNU_SOURCE
@@ -99,7 +105,9 @@ enum {
     VDS_ERROR = 0x05,
     VDS_CURSOR = 0x06,
     VDS_PATCH = 0x07,
+    VDS_STATS = 0x08,
     VDS_CLIPBOARD = 0x15,
+    VDS_CLIP_HISTORY = 0x1B,
 
     VDS_HELLO = 0x10,
     VDS_INPUT = 0x11,
@@ -108,6 +116,9 @@ enum {
     VDS_PING = 0x14,
     VDS_CLIPBOARD_SET = 0x16,
     VDS_CLIPBOARD_GET = 0x17,
+    VDS_FLOW = 0x18,
+    VDS_CLIP_PICK = 0x1C,
+    VDS_CLIP_CLEAR = 0x1D,
 };
 
 #define VDS_HDR_SIZE 12
@@ -136,6 +147,9 @@ enum {
 /* Clipboard text cap: must stay below MAX_CLIENT_MSG so a SET frame fits in one
  * WebSocket message. 128 KiB of UTF-8 is a very large amount of text. */
 #define MAX_CLIPBOARD (128 * 1024)
+#define CLIP_HIST_MAX 8
+#define CLIP_HIST_ITEM_MAX (16 * 1024)
+#define CLIP_HIST_PREVIEW 160
 
 /* ---------------- logging / time ---------------- */
 
@@ -147,6 +161,14 @@ static int64_t now_ms(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Wall-clock milliseconds for timestamps the browser renders (clipboard history). */
+static int64_t wall_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
@@ -429,6 +451,8 @@ typedef struct client {
     bool hello;
     bool ready;
     bool need_keyframe;
+    uint8_t flow;          /* client-reported backpressure: 0 ok, 1 busy, 2 stalled */
+    int64_t flow_at_ms;
     int64_t created_ms;
     int64_t closing_since;
     char ip[48];
@@ -438,6 +462,13 @@ static client_t g_clients[MAX_CLIENTS];
 static int g_listen_fd = -1;
 
 /* ---------------- agent state ---------------- */
+
+typedef struct {
+    char *text;
+    size_t len;
+    int64_t ts;
+    uint8_t src; /* 0 = desktop app, 1 = browser */
+} clip_item_t;
 
 typedef struct {
     config_t cfg;
@@ -484,6 +515,15 @@ typedef struct {
     bool clip_owned_clip;
     int clip_read_idx;       /* target index being converted, -1 = idle */
     int clip_read_target;    /* client slot to answer, -1 = broadcast */
+    clip_item_t clip_hist[CLIP_HIST_MAX]; /* most recent first, previews sent to clients */
+    int clip_hist_n;
+
+    /* 1 Hz stats push + client-driven flow control */
+    int64_t stats_push_ms;
+    uint64_t push_frames;
+    uint64_t push_bytes;
+    double push_enc_ms;
+    uint64_t push_enc_n;
 
     /* keyboard layout map (core mapping: group 0, levels 0/1 per keycode) */
     KeySym *kmap;
@@ -793,6 +833,170 @@ static void clip_serve_request(agent_t *a, XSelectionRequestEvent *req)
     XFlush(a->dpy);
 }
 
+static size_t utf8_safe_len(const char *s, size_t len)
+{
+    if (len == 0)
+        return 0;
+    size_t i = len;
+    int back = 0;
+    while (i > 0 && back < 4 && (((unsigned char)s[i - 1] & 0xC0) == 0x80)) {
+        i--;
+        back++;
+    }
+    if (i == 0)
+        return len;
+    unsigned char lead = (unsigned char)s[i - 1];
+    int need = 1;
+    if ((lead & 0x80) == 0)
+        need = 1;
+    else if ((lead & 0xE0) == 0xC0)
+        need = 2;
+    else if ((lead & 0xF0) == 0xE0)
+        need = 3;
+    else if ((lead & 0xF8) == 0xF0)
+        need = 4;
+    size_t have = len - (i - 1);
+    if (have < (size_t)need)
+        return i - 1;
+    return len;
+}
+
+static size_t json_escape(const char *src, size_t len, char *dst, size_t dstsz)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < len && o + 8 < dstsz; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') {
+            dst[o++] = '\\';
+            dst[o++] = (char)c;
+        } else if (c == '\n') {
+            dst[o++] = '\\';
+            dst[o++] = 'n';
+        } else if (c == '\r') {
+            dst[o++] = '\\';
+            dst[o++] = 'r';
+        } else if (c == '\t') {
+            dst[o++] = '\\';
+            dst[o++] = 't';
+        } else if (c < 0x20) {
+            dst[o++] = ' ';
+        } else {
+            dst[o++] = (char)c;
+        }
+    }
+    dst[o] = 0;
+    return o;
+}
+
+static void clip_history_broadcast(agent_t *a);
+
+static void clip_history_add(agent_t *a, const char *text, size_t len, uint8_t src)
+{
+    if (!text || len == 0 || len > CLIP_HIST_ITEM_MAX)
+        return;
+    /* Duplicate: drop the old copy so the entry moves to the front. */
+    for (int i = 0; i < a->clip_hist_n; i++) {
+        clip_item_t *it = &a->clip_hist[i];
+        if (it->len == len && memcmp(it->text, text, len) == 0) {
+            free(it->text);
+            for (int j = i; j + 1 < a->clip_hist_n; j++)
+                a->clip_hist[j] = a->clip_hist[j + 1];
+            a->clip_hist_n--;
+            break;
+        }
+    }
+    if (a->clip_hist_n == CLIP_HIST_MAX) {
+        free(a->clip_hist[CLIP_HIST_MAX - 1].text);
+        a->clip_hist_n--;
+    }
+    for (int j = a->clip_hist_n; j > 0; j--)
+        a->clip_hist[j] = a->clip_hist[j - 1];
+    char *copy = malloc(len + 1);
+    if (!copy)
+        return;
+    memcpy(copy, text, len);
+    copy[len] = 0;
+    a->clip_hist[0].text = copy;
+    a->clip_hist[0].len = len;
+    a->clip_hist[0].ts = wall_ms();
+    a->clip_hist[0].src = src;
+    a->clip_hist_n++;
+    clip_history_broadcast(a);
+}
+
+static void clip_history_clear(agent_t *a)
+{
+    for (int i = 0; i < a->clip_hist_n; i++) {
+        free(a->clip_hist[i].text);
+        a->clip_hist[i].text = NULL;
+        a->clip_hist[i].len = 0;
+    }
+    a->clip_hist_n = 0;
+    clip_history_broadcast(a);
+}
+
+static size_t clip_history_json(agent_t *a, char *out, size_t outsz)
+{
+    size_t o = (size_t)snprintf(out, outsz, "{\"items\":[");
+    for (int i = 0; i < a->clip_hist_n && o + 64 < outsz; i++) {
+        clip_item_t *it = &a->clip_hist[i];
+        size_t plen = it->len > CLIP_HIST_PREVIEW ? CLIP_HIST_PREVIEW : it->len;
+        plen = utf8_safe_len(it->text, plen);
+        char raw[CLIP_HIST_PREVIEW + 1];
+        memcpy(raw, it->text, plen);
+        raw[plen] = 0;
+        char esc[CLIP_HIST_PREVIEW * 2 + 16];
+        json_escape(raw, plen, esc, sizeof esc);
+        bool cut = plen < it->len;
+        int n = snprintf(out + o, outsz - o,
+                         "%s{\"i\":%d,\"src\":%d,\"ts\":%lld,\"len\":%zu,\"preview\":\"%s%s\"}",
+                         i ? "," : "", i, (int)it->src, (long long)it->ts, it->len, esc,
+                         cut ? "\xe2\x80\xa6" : "");
+        if (n < 0 || (size_t)n >= outsz - o)
+            break;
+        o += (size_t)n;
+    }
+    o += (size_t)snprintf(out + o, outsz - o, "]}");
+    return o;
+}
+
+static void clip_history_send(client_t *c)
+{
+    char json[4096];
+    size_t n = clip_history_json(&g_agent, json, sizeof json);
+    ws_send_vds(c, VDS_CLIP_HISTORY, 0, 0, json, n);
+}
+
+static void clip_history_broadcast(agent_t *a)
+{
+    char json[4096];
+    size_t n = clip_history_json(a, json, sizeof json);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready)
+            continue;
+        if (buf_pending(&c->out) > HIGH_WATER)
+            continue;
+        ws_send_vds(c, VDS_CLIP_HISTORY, 0, 0, json, n);
+    }
+}
+
+static void clip_history_pick(agent_t *a, int idx)
+{
+    if (idx < 0 || idx >= a->clip_hist_n)
+        return;
+    clip_item_t it = a->clip_hist[idx];
+    for (int j = idx; j > 0; j--)
+        a->clip_hist[j] = a->clip_hist[j - 1];
+    a->clip_hist[0] = it;
+    a->clip_hist[0].ts = wall_ms();
+    if (clip_own(a, a->clip_hist[0].text, a->clip_hist[0].len)) {
+        /* Shared clipboard: mirror the picked text to every client too. */
+        clip_send(a, -1, 0, a->clip_hist[0].text, a->clip_hist[0].len);
+    }
+    clip_history_broadcast(a);
+}
+
 static void clip_handle_notify(agent_t *a, XSelectionEvent *ev)
 {
     if (ev->requestor != a->clip_win || ev->selection != a->atom_clipboard)
@@ -822,6 +1026,7 @@ static void clip_handle_notify(agent_t *a, XSelectionEvent *ev)
             /* flags=1 marks a direct reply to CLIPBOARD_GET (a broadcast is
              * flags=0); the client mirrors both. */
             clip_send(a, target, target >= 0 ? 1 : 0, (const char *)prop, len);
+            clip_history_add(a, (const char *)prop, len, 0);
         }
         XFree(prop);
     }
@@ -1040,9 +1245,10 @@ static void handle_http(client_t *c)
     c->need_keyframe = false;
     logmsg("websocket open: %s", c->ip);
 
-    char welcome[256];
+    char welcome[384];
     snprintf(welcome, sizeof welcome,
-             "{\"proto\":1,\"server\":\"vdesk\",\"version\":\"%s\",\"session\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d}",
+             "{\"proto\":2,\"server\":\"vdesk\",\"version\":\"%s\",\"session\":\"%s\","
+             "\"width\":%d,\"height\":%d,\"fps\":%d,\"caps\":[\"avc1\",\"clipboard-history\",\"flow-control\",\"stats\"]}",
              VDESK_VERSION, g_session, g_agent.width, g_agent.height, g_agent.cfg.fps);
     ws_send_vds(c, VDS_WELCOME, 0, 0, welcome, strlen(welcome));
 
@@ -1088,7 +1294,7 @@ static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
     switch (type) {
     case VDS_HELLO: {
         int proto = json_proto(body, len);
-        if (proto != 1) {
+        if (proto != 1 && proto != 2) {
             send_error(c, "bad_proto", "unsupported protocol version");
             ws_send_close(c, 1008);
             return;
@@ -1097,7 +1303,10 @@ static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
         c->hello = true;
         c->ready = true;
         c->need_keyframe = true;
+        c->flow = 0;
+        c->flow_at_ms = now_ms();
         send_config(c);
+        clip_history_send(c);
         g_agent.cursor_dirty = true;
         if (first)
             logmsg("client %s ready (hello)", c->ip);
@@ -1134,12 +1343,27 @@ static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
                         continue;
                     ws_send_vds(o, VDS_CLIPBOARD, 0, 0, body, nclip);
                 }
+                clip_history_add(&g_agent, (const char *)body, nclip, 1);
             }
         }
         break;
     case VDS_CLIPBOARD_GET:
         if (c->ready)
             clip_request(&g_agent, 0, (int)(c - g_clients));
+        break;
+    case VDS_FLOW:
+        if (c->ready && len >= 1) {
+            c->flow = body[0] > 2 ? 2 : body[0];
+            c->flow_at_ms = now_ms();
+        }
+        break;
+    case VDS_CLIP_PICK:
+        if (c->ready && len >= 1)
+            clip_history_pick(&g_agent, body[0]);
+        break;
+    case VDS_CLIP_CLEAR:
+        if (c->ready)
+            clip_history_clear(&g_agent);
         break;
     default:
         break;
@@ -2447,6 +2671,8 @@ static bool broadcast_patch(agent_t *a, uint8_t flags, const uint8_t *payload, s
         a->total_patches++;
         a->stat_patches++;
         a->stat_patch_bytes += len;
+        a->push_frames++;
+        a->push_bytes += len;
     }
     return sent;
 }
@@ -2488,6 +2714,10 @@ static void emit_video(agent_t *a, bool is_key, const uint8_t *data, size_t len,
         a->total_keys++;
     a->stat_frames++;
     a->stat_bytes += len;
+    a->push_frames++;
+    a->push_bytes += len;
+    a->push_enc_ms += dt_ms;
+    a->push_enc_n++;
     if (is_key)
         a->stat_keys++;
     if (first)
@@ -2529,6 +2759,11 @@ static void agent_cleanup(agent_t *a)
     a->clip_text = NULL;
     a->clip_len = 0;
     a->clip_cap = 0;
+    for (int i = 0; i < a->clip_hist_n; i++) {
+        free(a->clip_hist[i].text);
+        a->clip_hist[i].text = NULL;
+    }
+    a->clip_hist_n = 0;
     if (a->dpy) {
         if (a->have_damage && a->damage)
             XDamageDestroy(a->dpy, a->damage);
@@ -2549,6 +2784,71 @@ static void agent_cleanup(agent_t *a)
         }
         XCloseDisplay(a->dpy);
         a->dpy = NULL;
+    }
+}
+
+/* True when every connected client asked us to slow down (flow control). */
+static bool clients_busy(agent_t *a, int64_t now)
+{
+    (void)a;
+    bool any = false;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready)
+            continue;
+        any = true;
+        if (!(c->flow > 0 && now - c->flow_at_ms < 1500))
+            return false;
+    }
+    return any;
+}
+
+/* 1 Hz server-side stats for the client connection dashboard. */
+static void send_stats(agent_t *a, int64_t now)
+{
+    if (a->stats_push_ms == 0) {
+        a->stats_push_ms = now;
+        return;
+    }
+    int64_t elapsed = now - a->stats_push_ms;
+    if (elapsed < 1000)
+        return;
+    double dt = (double)elapsed / 1000.0;
+    double fps = (double)a->push_frames / dt;
+    double kbps = (double)a->push_bytes * 8.0 / dt / 1000.0;
+    double enc = a->push_enc_n ? a->push_enc_ms / (double)a->push_enc_n : 0.0;
+    a->stats_push_ms = now;
+    a->push_frames = 0;
+    a->push_bytes = 0;
+    a->push_enc_ms = 0.0;
+    a->push_enc_n = 0;
+
+    size_t maxq = 0;
+    int nclients = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready)
+            continue;
+        nclients++;
+        size_t q = buf_pending(&c->out);
+        if (q > maxq)
+            maxq = q;
+    }
+    if (nclients == 0)
+        return;
+    char json[224];
+    int n = snprintf(json, sizeof json,
+                     "{\"fps\":%.1f,\"kbps\":%.0f,\"enc\":%.1f,\"q\":%zu,\"clients\":%d,\"mode\":\"%s\"}",
+                     fps, kbps, enc, maxq / 1024, nclients, a->video_mode ? "video" : "patch");
+    if (n < 0)
+        return;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready)
+            continue;
+        if (buf_pending(&c->out) > HIGH_WATER)
+            continue;
+        ws_send_vds(c, VDS_STATS, 0, 0, json, (size_t)n);
     }
 }
 
@@ -2741,7 +3041,15 @@ int main(int argc, char **argv)
             }
         }
 
-        if (any_ready && now >= a->retry_after_ms) {
+        if (any_ready)
+            send_stats(a, now);
+
+        /* Client-driven backpressure: when every viewer reports a full decode
+         * queue, hold the encoder. Damage accumulates and the next frame (once
+         * they are ready again) carries everything in one shot. */
+        if (any_ready && a->dirty && clients_busy(a, now)) {
+            a->next_frame_at = loop_t + 0.008;
+        } else if (any_ready && now >= a->retry_after_ms) {
             const double period = 1.0 / (double)a->cfg.fps;
             bool has_bbox = a->have_damage && a->dmg_valid;
             uint64_t bbox_px = 0;

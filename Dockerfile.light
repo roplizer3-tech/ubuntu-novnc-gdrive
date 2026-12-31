@@ -27,7 +27,7 @@ RUN set -eux; \
     mkdir -p /build; \
     gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /src/isolation/libcgroup_proc.c -ldl; \
     gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /src/vdesk/src/vdesk-agent.c \
-      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"7.5.0"'; \
+      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"8.0.0"'; \
     ls -l /build
 
 # ---------------------------------------------------------------------------
@@ -180,7 +180,7 @@ RUN set -eux; \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v7.5.0-light" > /system-init/.image_version; \
+    echo "v8.0.0-light" > /system-init/.image_version; \
     chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py; \
     ln -sfn /system-init/bin/systemctl /usr/bin/systemctl; \
     ln -sfn /system-init/bin/busctl /usr/bin/busctl; \

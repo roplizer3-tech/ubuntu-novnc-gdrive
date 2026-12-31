@@ -3,6 +3,14 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v8.0.0-light — Radical UI overhaul, clipboard history, VDS2 flow control, chunked file transfer (delivered)
+
+- **New UI ("midnight glass"):** floating top bar with a connection-quality pill (Excellent/Good/Fair/Poor + RTT), live stat chips, a bottom dock (Clipboard / Files / Settings / Fullscreen), glass side panel, redesigned login page, responsive bottom-sheet layout on phones, fullscreen auto-hide, toasts and a **command palette** (`Ctrl+K`) for navigation, quality presets, clipboard-history paste, diagnostics copy and reconnect.
+- **Clipboard panel is back, upgraded:** the agent keeps an 8-entry clipboard-history ring (160-byte previews, full text stays server-side) and streams it to clients (`0x1B CLIP_HISTORY`); cards offer **Copy** (desktop + computer) and **Paste** into the focused desktop window (`0x1C CLIP_PICK`), plus a composer for large text and `0x1D CLIP_CLEAR`. Direct Ctrl+C / Ctrl+V stays on.
+- **Connection (VDS2):** HELLO proto 2 with capability negotiation, client-driven **flow control** (`0x18 FLOW` 0/1/2 from the decoder queue) so the agent pauses encoding while a viewer catches up, **1 Hz server stats** (`0x08 STATS`: fps, kbps, encode ms, queue, clients) rendered in a live dashboard with an RTT/bitrate sparkline, plus the v7.5 liveness watchdog, jittered reconnect, input backpressure and `SO_KEEPALIVE`.
+- **File transfer v2:** parallel **1 MiB chunked uploads** (`init` / `chunk` / `finish` / `abort`, 3 in flight, per-chunk retry, `pwrite` at offset, unique-name finish), folder upload (picker and drag & drop), breadcrumbs, filter, sort (name/size/modified), multi-select + bulk delete, rename, and **X-Accel-Redirect downloads** streamed by Nginx with sendfile/Range support (`/_files_internal/` internal location).
+- **Tests/CI:** bridge pytest now 8 cases (chunked out-of-order upload, incomplete/abort, rename + bulk delete, X-Accel header); `clip_smoke.py` covers history/pick/clear, stats and flow; the CI bridge step exercises a 1.5 MB chunked upload, rename and X-Accel download through Nginx; verified end-to-end in Chromium (clipboard history, chunked upload byte-identical, rename, filter, bulk delete, dashboard, palette).
+
 ## 0. v7.5.0-light — Direct Ctrl+C / Ctrl+V clipboard over VDS, no clipboard panel, connection hardening (delivered)
 
 - **Clipboard is part of the VDS WebSocket protocol** (`0x15 CLIPBOARD` server→client, `0x16 CLIPBOARD_SET`, `0x17 CLIPBOARD_GET`): the agent owns the X11 `CLIPBOARD`/`PRIMARY` selections, serves `SelectionRequest`/`TARGETS` itself, and watches foreign copies through XFixes. No HTTP polling, no `xclip` subprocess, no `autocutsel` ownership fights (removed from `xstartup`).

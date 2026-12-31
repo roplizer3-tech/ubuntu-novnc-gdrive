@@ -5,8 +5,6 @@
 (() => {
   'use strict';
 
-  /* ---------------- protocol constants ---------------- */
-
   const VDS = {
     WELCOME: 0x01,
     CONFIG: 0x02,
@@ -15,7 +13,9 @@
     ERROR: 0x05,
     CURSOR: 0x06,
     PATCH: 0x07,
+    STATS: 0x08,
     CLIPBOARD: 0x15,
+    CLIP_HISTORY: 0x1B,
     HELLO: 0x10,
     INPUT: 0x11,
     KEYFRAME_REQ: 0x12,
@@ -23,6 +23,9 @@
     PING: 0x14,
     CLIPBOARD_SET: 0x16,
     CLIPBOARD_GET: 0x17,
+    FLOW: 0x18,
+    CLIP_PICK: 0x1C,
+    CLIP_CLEAR: 0x1D,
   };
   const FLAG_KEY = 0x01;
   const CURSOR_HAS_IMAGE = 0x01;
@@ -33,11 +36,14 @@
   const INPUT_KEY = 3;
   const DESKTOP_URL = '/desk/';
   const BRIDGE_URL = '/desk/bridge';
+  const PROTO_VERSION = 2;
   const CLIPBOARD_MAX_BYTES = 128 * 1024;
   const PING_INTERVAL_MS = 3000;
   const PING_TIMEOUT_MS = 10000;
-
-  /* ---------------- DOM ---------------- */
+  const FLOW_INTERVAL_MS = 500;
+  const GRAPH_POINTS = 60;
+  const UPLOAD_CHUNK_FALLBACK = 1024 * 1024;
+  const UPLOAD_PARALLEL = 3;
 
   const $ = (id) => document.getElementById(id);
   const els = {
@@ -45,39 +51,68 @@
     viewport: $('viewport'),
     screen: $('screen'),
     cursor: $('cursor'),
+    bar: $('bar'),
     statusDot: $('statusDot'),
     statusText: $('statusText'),
+    qualityPill: $('qualityPill'),
+    qualityRtt: $('qualityRtt'),
     stats: $('stats'),
     statFps: $('statFps'),
     statKbps: $('statKbps'),
     statRtt: $('statRtt'),
     statRes: $('statRes'),
-    btnFull: $('btnFull'),
+    btnPalette: $('btnPalette'),
     btnLogout: $('btnLogout'),
-    btnFiles: $('btnFiles'),
-    btnSettings: $('btnSettings'),
-    btnReconnect: $('btnReconnect'),
+    dock: $('dock'),
+    dockFull: $('dockFull'),
+    dockButtons: Array.from(document.querySelectorAll('.dock-btn[data-panel]')),
     panel: $('panel'),
     panelClose: $('panelClose'),
-    tabs: Array.from(document.querySelectorAll('.tab')),
+    tabs: Array.from(document.querySelectorAll('.seg-btn[data-tab]')),
     tabPanels: {
+      clipboard: $('tab-clipboard'),
       files: $('tab-files'),
       settings: $('tab-settings'),
     },
-    filesPath: $('filesPath'),
+    clipHistory: $('clipHistory'),
+    clipClear: $('clipClear'),
+    clipText: $('clipText'),
+    clipSend: $('clipSend'),
+    clipStatus: $('clipStatus'),
     filesUp: $('filesUp'),
+    filesCrumbs: $('filesCrumbs'),
     filesRefresh: $('filesRefresh'),
     filesUpload: $('filesUpload'),
+    filesUploadDir: $('filesUploadDir'),
     filesMkdir: $('filesMkdir'),
+    filesSearch: $('filesSearch'),
+    filesSort: $('filesSort'),
+    filesBulk: $('filesBulk'),
+    filesBulkCount: $('filesBulkCount'),
+    filesBulkDelete: $('filesBulkDelete'),
+    filesBulkClear: $('filesBulkClear'),
+    uploads: $('uploads'),
     filesList: $('filesList'),
     fileInput: $('fileInput'),
+    dirInput: $('dirInput'),
     uploadStatus: $('uploadStatus'),
     qualityGroup: $('qualityGroup'),
     statsToggle: $('statsToggle'),
+    graph: $('graph'),
+    dashQuality: $('dashQuality'),
+    dashRtt: $('dashRtt'),
+    dashSrvFps: $('dashSrvFps'),
+    dashEnc: $('dashEnc'),
+    dashQueue: $('dashQueue'),
+    dashTransport: $('dashTransport'),
+    btnReconnect: $('btnReconnect'),
     infoRes: $('infoRes'),
     infoCodec: $('infoCodec'),
     infoAgent: $('infoAgent'),
-    infoFrames: $('infoFrames'),
+    infoSession: $('infoSession'),
+    palette: $('palette'),
+    paletteInput: $('paletteInput'),
+    paletteList: $('paletteList'),
     sessionInfo: $('sessionInfo'),
     dropOverlay: $('dropOverlay'),
     toasts: $('toasts'),
@@ -87,8 +122,6 @@
     veilText: $('veilText'),
     veilBtn: $('veilBtn'),
   };
-
-  /* ---------------- state ---------------- */
 
   const state = {
     ws: null,
@@ -106,6 +139,8 @@
     offline: typeof navigator !== 'undefined' && navigator.onLine === false,
     veilTimer: 0,
     closeCode: 0,
+    proto: 1,
+    caps: [],
 
     width: 0,
     height: 0,
@@ -154,29 +189,50 @@
 
     qualityMode: 'auto',
     suppressKeyUp: new Set(),
+
+    /* clipboard: direct sync + history (agent-side ring buffer) */
     clipboard: {
       remote: '',        // last text known to be in the remote clipboard
       pendingLocal: '',  // remote text waiting for a user gesture to be written
       pendingAt: 0,
-      paste: null,       // Ctrl+V in flight: { code, keysym, timer }
+      paste: null,       // Ctrl+V in flight: { keysym, timer }
+      history: [],       // [{i, src, ts, len, preview}]
+      lastSyncAt: 0,
     },
-    files: { path: '', parent: null, entries: [] },
-  };
 
-  /* ---------------- logging ---------------- */
+    /* connection telemetry */
+    flowLevel: 0,
+    flowTimer: 0,
+    serverStats: null,
+    telemetry: { rtt: [], kbps: [] },
+    lastSampleAt: 0,
+
+    files: {
+      path: '',
+      parent: null,
+      entries: [],
+      selected: new Set(),
+      filter: '',
+      sort: 'name',
+      sortDir: 1,
+      loading: false,
+    },
+    uploads: [],
+
+    palette: { open: false, index: 0, items: [] },
+  };
 
   function logWarn(...args) {
     // Keep console quiet in production but useful for debugging.
     if (window.localStorage && localStorage.getItem('vdesk.debug') === '1') console.warn('[vdesk]', ...args);
   }
 
-  /* ---------------- status / veil ---------------- */
-
   function setStatus(kind, text) {
     const k = kind || (state.wsOpen && state.ready ? 'ok' : state.wsOpen ? 'wait' : 'warn');
     els.statusDot.className = 'dot ' + k;
     els.statusText.textContent =
       text || (state.wsOpen && state.ready ? 'Connected' : state.wsOpen ? 'Negotiating…' : 'Connecting…');
+    updateQualityPill();
   }
 
   function showVeil(title, text, withButton, buttonLabel) {
@@ -204,8 +260,6 @@
     setStatus('err', 'Unavailable');
     showVeil(title || 'Desktop unavailable', text || '', true, 'Reload');
   }
-
-  /* ---------------- video canvas + cursor overlay ---------------- */
 
   function fit() {
     const availW = Math.max(1, els.stage.clientWidth);
@@ -266,8 +320,6 @@
     scheduleCursorDraw();
   }
 
-  /* ---------------- WebSocket transport ---------------- */
-
   const textEncoder = new TextEncoder();
   const textDecoder = new TextDecoder();
 
@@ -296,14 +348,39 @@
 
   function sendHello() {
     const json = JSON.stringify({
-      proto: 1,
+      proto: PROTO_VERSION,
       name: 'vdesk-web',
       w: window.innerWidth,
       h: window.innerHeight,
       dpr: window.devicePixelRatio || 1,
-      caps: ['avc1'],
+      caps: ['avc1', 'clipboard-history', 'flow-control', 'stats'],
     });
     sendVds(VDS.HELLO, 0, 0, textEncoder.encode(json));
+  }
+
+  /* Client-driven backpressure: tell the agent how deep our decoder queue is.
+   * Sent twice a second (tiny frame) so the agent can hold the encoder while a
+   * slow device catches up instead of piling frames onto the socket. */
+  function sendFlow() {
+    if (!state.wsOpen || !state.ready) return;
+    const q = state.decoder ? state.decoder.decodeQueueSize : 0;
+    const level = q >= 8 ? 2 : q >= 4 ? 1 : 0;
+    state.flowLevel = level;
+    sendVds(VDS.FLOW, 0, 0, new Uint8Array([level]));
+  }
+
+  function startFlow() {
+    stopFlow();
+    sendFlow();
+    state.flowTimer = window.setInterval(sendFlow, FLOW_INTERVAL_MS);
+  }
+
+  function stopFlow() {
+    if (state.flowTimer) {
+      clearInterval(state.flowTimer);
+      state.flowTimer = 0;
+    }
+    state.flowLevel = 0;
   }
 
   function sendKeyframeReq() {
@@ -391,6 +468,7 @@
       state.veilTimer = 0;
       sendHello();
       startPing();
+      startFlow();
       setStatus('wait', 'Negotiating…');
     };
     ws.onmessage = (ev) => {
@@ -427,6 +505,7 @@
     state.wsOpen = false;
     state.ready = false;
     stopPing();
+    stopFlow();
     clearTimeout(state.firstFrameTimer);
     state.firstFrameTimer = 0;
     teardownDecoder();
@@ -491,8 +570,6 @@
       }
     } catch (e) { /* ignore */ }
   }
-
-  /* ---------------- decoder ---------------- */
 
   function cancelPendingFrame() {
     if (state.frameRaf) {
@@ -677,8 +754,6 @@
     }
   }
 
-  /* ---------------- hybrid patch fast path ---------------- */
-
   function lz4Decompress(src, dst) {
     const sl = src.length;
     const dl = dst.length;
@@ -783,8 +858,6 @@
     }
   }
 
-  /* ---------------- VDS message handling ---------------- */
-
   function handleMessage(buf) {
     if (buf.byteLength < 12) return;
     const dv = new DataView(buf);
@@ -801,8 +874,12 @@
           const w = JSON.parse(textDecoder.decode(body));
           state.session = w.session || '';
           state.agentVersion = w.version || '';
+          state.proto = w.proto || 1;
+          state.caps = Array.isArray(w.caps) ? w.caps : [];
           if (els.infoAgent) els.infoAgent.textContent = state.agentVersion || '–';
+          if (els.infoSession) els.infoSession.textContent = state.session || '–';
           if (els.sessionInfo) els.sessionInfo.textContent = state.agentVersion ? 'agent ' + state.agentVersion : 'cloud desktop';
+          if (els.dashTransport) els.dashTransport.textContent = 'WS · VDS' + state.proto;
         } catch (e) { /* ignore */ }
         break;
       case VDS.CONFIG:
@@ -831,6 +908,12 @@
         break;
       case VDS.CLIPBOARD:
         handleRemoteClipboard(flags, body);
+        break;
+      case VDS.STATS:
+        handleStats(body);
+        break;
+      case VDS.CLIP_HISTORY:
+        handleClipHistory(body);
         break;
       default:
         break;
@@ -871,6 +954,7 @@
     if (els.infoRes) els.infoRes.textContent = w + '×' + h;
     if (els.infoCodec) els.infoCodec.textContent = state.codec;
     sendQuality();
+    startFlow();
     setStatus('ok', 'Connected');
   }
 
@@ -882,7 +966,18 @@
     if (rtt >= 0 && rtt < 60000) {
       state.rtt = rtt;
       els.statRtt.textContent = String(Math.round(rtt));
+      updateQualityPill();
     }
+  }
+
+  function handleStats(body) {
+    try {
+      const s = JSON.parse(textDecoder.decode(body));
+      state.serverStats = s;
+      if (els.dashSrvFps) els.dashSrvFps.textContent = (s.fps != null ? Math.round(s.fps) : '–') + ' fps';
+      if (els.dashEnc) els.dashEnc.textContent = (s.enc != null ? Number(s.enc).toFixed(1) : '–') + ' ms';
+      if (els.dashQueue) els.dashQueue.textContent = (s.q != null ? s.q : '–') + ' KB';
+    } catch (e) { /* ignore */ }
   }
 
   function handleServerError(body) {
@@ -953,33 +1048,598 @@
     scheduleCursorDraw();
   }
 
-  /* ---------------- bridge: file sharing ---------------- */
+  /* ---------------- connection telemetry ---------------- */
 
-  function toast(message, kind) {
-    if (!els.toasts) return;
-    const el = document.createElement('div');
-    el.className = 'toast' + (kind ? ' ' + kind : '');
-    el.textContent = message;
-    els.toasts.appendChild(el);
-    requestAnimationFrame(() => el.classList.add('show'));
-    setTimeout(() => {
-      el.classList.remove('show');
-      setTimeout(() => el.remove(), 250);
-    }, 2600);
+  function qualityInfo() {
+    if (!state.wsOpen) return { label: state.offline ? 'Offline' : 'Disconnected', cls: 'poor', rtt: null };
+    if (!state.ready) return { label: 'Negotiating', cls: 'fair', rtt: null };
+    const rtt = state.rtt || 0;
+    if (!rtt) return { label: 'Measuring', cls: 'good', rtt: null };
+    if (rtt < 45) return { label: 'Excellent', cls: 'excellent', rtt };
+    if (rtt < 110) return { label: 'Good', cls: 'good', rtt };
+    if (rtt < 220) return { label: 'Fair', cls: 'fair', rtt };
+    return { label: 'Poor', cls: 'poor', rtt };
   }
+
+  function updateQualityPill() {
+    if (!els.qualityPill) return;
+    const q = qualityInfo();
+    els.qualityPill.classList.remove('g-excellent', 'g-good', 'g-fair', 'g-poor');
+    els.qualityPill.classList.add('g-' + q.cls);
+    if (els.qualityRtt) els.qualityRtt.textContent = q.rtt ? Math.round(q.rtt) + ' ms' : '– ms';
+    if (els.dashQuality) {
+      els.dashQuality.textContent = q.label;
+      els.dashQuality.style.color =
+        q.cls === 'excellent' ? 'var(--ok)' : q.cls === 'good' ? 'var(--accent-3)' : q.cls === 'fair' ? 'var(--warn)' : 'var(--danger)';
+    }
+    if (els.dashRtt) els.dashRtt.textContent = q.rtt ? Math.round(q.rtt) + ' ms' : '–';
+  }
+
+  function pushTelemetry() {
+    const tel = state.telemetry;
+    tel.rtt.push(state.wsOpen && state.ready ? state.rtt || 0 : 0);
+    tel.kbps.push(state.kbps || 0);
+    while (tel.rtt.length > GRAPH_POINTS) tel.rtt.shift();
+    while (tel.kbps.length > GRAPH_POINTS) tel.kbps.shift();
+    if (state.panelTab === 'settings') drawGraph();
+  }
+
+  function drawGraph() {
+    const canvas = els.graph;
+    if (!canvas || !canvas.clientWidth) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = canvas.clientWidth;
+    const ch = canvas.clientHeight || 128;
+    if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
+      canvas.width = Math.round(cw * dpr);
+      canvas.height = Math.round(ch * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+    const w = cw, h = ch;
+    const top = 6, bottom = h - 8;
+    ctx.strokeStyle = 'rgba(148,163,210,.10)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 3; i++) {
+      const y = Math.round(top + ((bottom - top) * i) / 3) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+    const tel = state.telemetry;
+    const maxRtt = Math.max(60, ...tel.rtt);
+    const maxKbps = Math.max(800, ...tel.kbps);
+    const plot = (arr, max, rgb) => {
+      if (arr.length < 2) return;
+      const step = w / (GRAPH_POINTS - 1);
+      const off = GRAPH_POINTS - arr.length;
+      ctx.beginPath();
+      for (let i = 0; i < arr.length; i++) {
+        const x = (off + i) * step;
+        const v = Math.min(arr[i], max) / max;
+        const y = bottom - v * (bottom - top);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(' + rgb + ',.9)';
+      ctx.lineWidth = 1.7;
+      ctx.stroke();
+      ctx.lineTo((off + arr.length - 1) * step, bottom);
+      ctx.lineTo(off * step, bottom);
+      ctx.closePath();
+      const g = ctx.createLinearGradient(0, top, 0, bottom);
+      g.addColorStop(0, 'rgba(' + rgb + ',.20)');
+      g.addColorStop(1, 'rgba(' + rgb + ',0)');
+      ctx.fillStyle = g;
+      ctx.fill();
+    };
+    plot(tel.rtt, maxRtt, '125, 207, 255');
+    plot(tel.kbps, maxKbps, '187, 154, 247');
+    ctx.fillStyle = 'rgba(148,163,210,.55)';
+    ctx.font = '9px ui-monospace, monospace';
+    ctx.fillText('rtt ' + Math.round(maxRtt) + 'ms', 4, 12);
+    ctx.fillText('net ' + Math.round(maxKbps) + 'kbps', w - 78, 12);
+  }
+
+  /* ---------------- files (bridge v2: chunked uploads, rename, bulk) ---------------- */
 
   async function bridgeFetch(path, options) {
     const res = await fetch(BRIDGE_URL + path, Object.assign({ cache: 'no-store' }, options || {}));
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) {
+      let detail = 'HTTP ' + res.status;
+      try {
+        const j = await res.json();
+        if (j && j.error) detail = j.error;
+      } catch (e) { /* ignore */ }
+      throw new Error(detail);
+    }
     return res.json();
   }
 
-  /* ---------------- direct clipboard (Ctrl+C / Ctrl+V) ----------------
-   * Clipboard text travels over the existing VDS WebSocket (0x15/0x16/0x17):
-   *   Ctrl+C in the desktop -> agent reads the X11 CLIPBOARD -> we write it to
-   *   the computer clipboard; Ctrl+V here -> we read the computer clipboard ->
-   *   agent owns the X11 CLIPBOARD/PRIMARY -> the remote app pastes it.
-   * No side panel, no HTTP polling. */
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function fmtDate(ts) {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    const now = new Date();
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const pad = (x) => String(x).padStart(2, '0');
+    return (sameYear ? '' : d.getFullYear() + '-') + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function joinPath(base, name) {
+    if (!base) return name;
+    return base.replace(/\/+$/, '') + '/' + name;
+  }
+
+  function basename(p) {
+    const s = String(p || '').replace(/\/+$/, '');
+    const i = s.lastIndexOf('/');
+    return i >= 0 ? s.slice(i + 1) : s;
+  }
+
+  async function loadFiles(path) {
+    if (!els.filesList) return;
+    state.files.loading = true;
+    try {
+      const q = path ? '?path=' + encodeURIComponent(path) : '';
+      const data = await bridgeFetch('/files' + q);
+      state.files.path = data.path;
+      state.files.parent = data.parent;
+      state.files.entries = data.entries || [];
+      state.files.selected.clear();
+      renderCrumbs();
+      renderFiles();
+      updateBulkBar();
+      try { localStorage.setItem('vdesk.files.path', data.path); } catch (e) { /* ignore */ }
+    } catch (e) {
+      if (els.filesList) {
+        els.filesList.textContent = '';
+        const empty = document.createElement('div');
+        empty.className = 'files-empty';
+        empty.textContent = 'Cannot read ' + (path || 'folder') + ' — ' + (e.message || 'unavailable');
+        els.filesList.appendChild(empty);
+      }
+    } finally {
+      state.files.loading = false;
+    }
+  }
+
+  function renderCrumbs() {
+    const box = els.filesCrumbs;
+    if (!box) return;
+    box.textContent = '';
+    const path = state.files.path || '/root/Desktop';
+    const root = document.createElement('button');
+    root.type = 'button';
+    root.className = 'crumb';
+    root.textContent = '/';
+    root.title = '/';
+    root.addEventListener('click', () => loadFiles('/'));
+    box.appendChild(root);
+    let acc = '';
+    for (const part of path.split('/').filter(Boolean)) {
+      acc += '/' + part;
+      const target = acc;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'crumb';
+      btn.textContent = part;
+      btn.title = target;
+      btn.addEventListener('click', () => loadFiles(target));
+      box.appendChild(btn);
+    }
+    box.scrollLeft = box.scrollWidth;
+  }
+
+  function visibleEntries() {
+    const q = (state.files.filter || '').trim().toLowerCase();
+    let list = state.files.entries.slice();
+    if (q) list = list.filter((e) => e.name.toLowerCase().includes(q));
+    const sort = state.files.sort || 'name';
+    list.sort((a, b) => {
+      if (a.dir !== b.dir) return a.dir ? -1 : 1;
+      if (sort === 'size') return (b.size || 0) - (a.size || 0) || a.name.localeCompare(b.name);
+      if (sort === 'mtime') return (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    });
+    return list;
+  }
+
+  function renderFiles() {
+    const list = els.filesList;
+    if (!list) return;
+    list.textContent = '';
+    const entries = visibleEntries();
+    if (!entries.length) {
+      const empty = document.createElement('div');
+      empty.className = 'files-empty';
+      empty.textContent = state.files.filter ? 'Nothing matches "' + state.files.filter + '"' : 'This folder is empty';
+      list.appendChild(empty);
+      return;
+    }
+    for (const entry of entries) {
+      const full = joinPath(state.files.path, entry.name);
+      const row = document.createElement('div');
+      row.className = 'file-row' + (entry.dir ? ' dir' : '') + (state.files.selected.has(full) ? ' selected' : '');
+      row.dataset.path = full;
+
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'file-check';
+      check.checked = state.files.selected.has(full);
+      check.title = 'Select';
+      check.addEventListener('change', () => {
+        if (check.checked) state.files.selected.add(full);
+        else state.files.selected.delete(full);
+        row.classList.toggle('selected', check.checked);
+        updateBulkBar();
+      });
+      row.appendChild(check);
+
+      const ico = document.createElement('span');
+      ico.className = 'file-ico';
+      ico.innerHTML = entry.dir
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+      row.appendChild(ico);
+
+      const name = document.createElement('button');
+      name.type = 'button';
+      name.className = 'file-name';
+      name.textContent = entry.name + (entry.link ? ' ↗' : '');
+      name.title = entry.name;
+      name.addEventListener('click', () => {
+        if (entry.dir) loadFiles(full);
+        else downloadFile(full);
+      });
+      row.appendChild(name);
+
+      const meta = document.createElement('span');
+      meta.className = 'file-meta';
+      meta.textContent = entry.dir ? fmtDate(entry.mtime) : fmtSize(entry.size) + ' · ' + fmtDate(entry.mtime);
+      row.appendChild(meta);
+
+      const actions = document.createElement('span');
+      actions.className = 'file-actions';
+      if (!entry.dir) {
+        const dl = document.createElement('button');
+        dl.type = 'button';
+        dl.title = 'Download';
+        dl.textContent = '↓';
+        dl.addEventListener('click', () => downloadFile(full));
+        actions.appendChild(dl);
+      }
+      const ren = document.createElement('button');
+      ren.type = 'button';
+      ren.title = 'Rename';
+      ren.textContent = '✎';
+      ren.addEventListener('click', () => renameEntry(entry, full));
+      actions.appendChild(ren);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.title = 'Delete';
+      del.textContent = '✕';
+      del.addEventListener('click', () => deletePaths([full], entry.name));
+      actions.appendChild(del);
+      row.appendChild(actions);
+
+      list.appendChild(row);
+    }
+  }
+
+  function updateBulkBar() {
+    if (!els.filesBulk) return;
+    const n = state.files.selected.size;
+    els.filesBulk.classList.toggle('hidden', n === 0);
+    if (els.filesBulkCount) els.filesBulkCount.textContent = n + ' selected';
+  }
+
+  async function deletePaths(paths, label) {
+    if (!paths.length) return;
+    const msg = paths.length === 1 ? 'Delete "' + (label || basename(paths[0])) + '" from the desktop?' : 'Delete ' + paths.length + ' items from the desktop?';
+    if (!window.confirm(msg)) return;
+    try {
+      await bridgeFetch('/files/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: paths }),
+      });
+      toast('Deleted ' + paths.length + ' item' + (paths.length > 1 ? 's' : ''), 'ok');
+      loadFiles(state.files.path);
+    } catch (e) {
+      toast('Delete failed: ' + (e.message || 'error'), 'err');
+    }
+  }
+
+  async function renameEntry(entry, full) {
+    const name = window.prompt('New name', entry.name);
+    if (!name || name === entry.name) return;
+    try {
+      await bridgeFetch('/files/rename', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: full, name: name }),
+      });
+      toast('Renamed to ' + name, 'ok');
+      loadFiles(state.files.path);
+    } catch (e) {
+      toast('Rename failed: ' + (e.message || 'error'), 'err');
+    }
+  }
+
+  async function createFolder() {
+    const name = window.prompt('Folder name');
+    if (!name) return;
+    try {
+      await bridgeFetch('/files/mkdir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: joinPath(state.files.path || '/root/Desktop', name) }),
+      });
+      toast('Folder created', 'ok');
+      loadFiles(state.files.path);
+    } catch (e) {
+      toast('Could not create folder', 'err');
+    }
+  }
+
+  function downloadFile(path) {
+    const a = document.createElement('a');
+    a.href = BRIDGE_URL + '/files/download?path=' + encodeURIComponent(path);
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('Downloading ' + basename(path), 'ok');
+  }
+
+  /* ---------------- chunked uploads ---------------- */
+
+  function uploadFiles(fileList, baseDir) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const dir = baseDir || state.files.path || '/root/Desktop';
+    for (const file of files) {
+      const task = {
+        uid: 'u' + Math.random().toString(36).slice(2, 9),
+        file: file,
+        name: file.name,
+        rel: file.webkitRelativePath || '',
+        dir: dir,
+        size: file.size,
+        sent: 0,
+        status: 'queued',
+        error: '',
+        speed: 0,
+        startedAt: 0,
+        uploadId: '',
+        chunkSize: UPLOAD_CHUNK_FALLBACK,
+        cancelled: false,
+      };
+      state.uploads.push(task);
+      runUpload(task);
+    }
+    renderUploads();
+  }
+
+  async function runUpload(task) {
+    const api = BRIDGE_URL;
+    try {
+      task.status = 'uploading';
+      task.startedAt = performance.now();
+      renderUploads();
+
+      let targetDir = task.dir;
+      if (task.rel) {
+        const relDir = task.rel.split('/').slice(0, -1).join('/');
+        if (relDir) {
+          targetDir = joinPath(task.dir, relDir);
+          await bridgeFetch('/files/mkdir', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: targetDir }),
+          });
+        }
+      }
+
+      const init = await bridgeFetch('/files/upload/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dir: targetDir, name: task.name, size: task.size }),
+      });
+      task.uploadId = init.id;
+      task.chunkSize = init.chunk_size || UPLOAD_CHUNK_FALLBACK;
+
+      const total = Math.max(1, Math.ceil(task.size / task.chunkSize));
+      let next = 0;
+      let failure = null;
+      const worker = async () => {
+        while (!task.cancelled && !failure) {
+          const idx = next++;
+          if (idx >= total) return;
+          const start = idx * task.chunkSize;
+          const end = Math.min(task.size, start + task.chunkSize);
+          const body = task.file.slice(start, end);
+          let ok = false;
+          let lastErr = null;
+          for (let attempt = 0; attempt < 4 && !task.cancelled; attempt++) {
+            try {
+              const res = await fetch(api + '/files/upload/chunk?id=' + encodeURIComponent(task.uploadId) + '&offset=' + start, {
+                method: 'PUT',
+                body: body,
+                cache: 'no-store',
+              });
+              if (res.ok) {
+                ok = true;
+                break;
+              }
+              lastErr = new Error('HTTP ' + res.status);
+              if (res.status === 404 || res.status === 400) break;
+            } catch (err) {
+              lastErr = err;
+            }
+            await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+          }
+          if (!ok) {
+            failure = lastErr || new Error('chunk failed');
+            return;
+          }
+          task.sent += end - start;
+          const elapsed = Math.max(0.001, (performance.now() - task.startedAt) / 1000);
+          task.speed = task.sent / elapsed;
+          scheduleUploadsRender();
+        }
+      };
+      const workers = [];
+      for (let i = 0; i < Math.min(UPLOAD_PARALLEL, total); i++) workers.push(worker());
+      await Promise.all(workers);
+      if (failure) throw failure;
+
+      if (task.cancelled) {
+        try {
+          await bridgeFetch('/files/upload/abort', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: task.uploadId }),
+          });
+        } catch (e) { /* ignore */ }
+        task.status = 'cancelled';
+        return;
+      }
+
+      const fin = await bridgeFetch('/files/upload/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: task.uploadId }),
+      });
+      task.status = 'done';
+      task.sent = task.size;
+      task.remotePath = fin.path;
+      task.uploadId = '';
+      toast('Uploaded ' + task.name, 'ok');
+      if (state.files.path === task.dir) loadFiles(state.files.path);
+      setTimeout(() => {
+        state.uploads = state.uploads.filter((u) => u !== task);
+        renderUploads();
+      }, 5000);
+    } catch (e) {
+      task.status = 'error';
+      task.error = e && e.message ? e.message : 'upload failed';
+      if (task.uploadId) {
+        try {
+          await bridgeFetch('/files/upload/abort', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: task.uploadId }),
+          });
+        } catch (err) { /* ignore */ }
+        task.uploadId = '';
+      }
+      toast('Upload failed: ' + task.name + ' — ' + task.error, 'err');
+    } finally {
+      renderUploads();
+    }
+  }
+
+  function cancelUpload(task) {
+    task.cancelled = true;
+    if (task.uploadId) {
+      bridgeFetch('/files/upload/abort', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: task.uploadId }),
+      }).catch(() => {});
+    }
+    task.status = 'cancelled';
+    renderUploads();
+  }
+
+  function scheduleUploadsRender() {
+    if (state.uploadsRaf) return;
+    state.uploadsRaf = requestAnimationFrame(() => {
+      state.uploadsRaf = 0;
+      renderUploads();
+    });
+  }
+
+  function renderUploads() {
+    const box = els.uploads;
+    if (!box) return;
+    box.textContent = '';
+    const list = state.uploads.slice(-6);
+    for (const task of list) {
+      const card = document.createElement('div');
+      card.className = 'upload-card' + (task.status === 'done' ? ' done' : task.status === 'error' ? ' error' : '');
+
+      const top = document.createElement('div');
+      top.className = 'upload-top';
+      const name = document.createElement('span');
+      name.className = 'upload-name';
+      name.textContent = (task.rel ? task.rel : task.name);
+      name.title = name.textContent;
+      top.appendChild(name);
+      const pct = document.createElement('span');
+      pct.className = 'upload-pct';
+      const ratio = task.size > 0 ? Math.min(1, task.sent / task.size) : (task.status === 'done' ? 1 : 0);
+      pct.textContent = task.status === 'done' ? 'done' : task.status === 'error' ? 'failed' : task.status === 'cancelled' ? 'cancelled' : Math.round(ratio * 100) + '%';
+      top.appendChild(pct);
+      if (task.status === 'uploading' || task.status === 'queued') {
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'upload-cancel';
+        cancel.textContent = '✕';
+        cancel.title = 'Cancel';
+        cancel.addEventListener('click', () => cancelUpload(task));
+        top.appendChild(cancel);
+      }
+      card.appendChild(top);
+
+      const bar = document.createElement('div');
+      bar.className = 'upload-bar';
+      const fill = document.createElement('i');
+      fill.style.width = Math.round(ratio * 100) + '%';
+      bar.appendChild(fill);
+      card.appendChild(bar);
+
+      const meta = document.createElement('div');
+      meta.className = 'upload-meta';
+      const left = document.createElement('span');
+      left.textContent = fmtSize(task.sent) + ' / ' + fmtSize(task.size);
+      meta.appendChild(left);
+      const right = document.createElement('span');
+      if (task.status === 'uploading' && task.speed > 0) {
+        const remain = Math.max(0, task.size - task.sent);
+        const eta = Math.max(1, Math.round(remain / task.speed));
+        right.textContent = fmtSize(task.speed) + '/s · ' + (eta > 60 ? Math.floor(eta / 60) + 'm ' + (eta % 60) + 's' : eta + 's');
+      } else if (task.status === 'error') {
+        right.textContent = task.error;
+      } else if (task.status === 'done') {
+        right.textContent = 'saved';
+      }
+      meta.appendChild(right);
+      card.appendChild(meta);
+
+      box.appendChild(card);
+    }
+  }
+
+  /* ---------------- direct clipboard (Ctrl+C / Ctrl+V) + history ----------------
+   * Text travels over the VDS WebSocket:
+   *   Ctrl+C in the desktop -> agent reads X11 CLIPBOARD -> we write it locally
+   *   Ctrl+V here -> we read the local clipboard -> agent owns CLIPBOARD/PRIMARY
+   * The agent also keeps a ring of the last copies (previews only) so the
+   * Clipboard panel can offer them back with one click. */
 
   function encodeClipboard(text) {
     const full = textEncoder.encode(text);
@@ -993,6 +1653,7 @@
   function sendClipboardSet(text) {
     if (!text) return false;
     state.clipboard.remote = text;
+    state.clipboard.lastSyncAt = performance.now();
     return sendVds(VDS.CLIPBOARD_SET, 0, 0, encodeClipboard(text));
   }
 
@@ -1032,10 +1693,11 @@
     if (!text) return;
     const clip = state.clipboard;
     // Every broadcast is a real copy action in the desktop (XFixes fires even
-    // when the same owner re-asserts the selection), so mirror it every time:
-    // the computer clipboard may have been changed by another app meanwhile.
+    // when the same owner re-asserts the selection), so mirror it every time.
     clip.remote = text;
+    clip.lastSyncAt = performance.now();
     writeLocalClipboard(text);
+    setClipStatus('Synced from desktop · ' + text.length + ' chars');
   }
 
   function finishPaste(text, keysym) {
@@ -1094,163 +1756,126 @@
     window.addEventListener('keydown', flushLocalClipboard, true);
   }
 
-  function fmtSize(n) {
-    if (n < 1024) return n + ' B';
-    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
-    return (n / 1073741824).toFixed(2) + ' GB';
-  }
+  /* ---------------- clipboard history (agent ring buffer) ---------------- */
 
-  function joinPath(base, name) {
-    if (!base) return name;
-    return base.replace(/\/+$/, '') + '/' + name;
-  }
-
-  async function loadFiles(path) {
-    if (!els.filesList) return;
+  function handleClipHistory(body) {
     try {
-      const q = path ? '?path=' + encodeURIComponent(path) : '';
-      const data = await bridgeFetch('/files' + q);
-      state.files.path = data.path;
-      state.files.parent = data.parent;
-      state.files.entries = data.entries || [];
-      if (els.filesPath) els.filesPath.textContent = data.path;
-      renderFiles();
-      try { localStorage.setItem('vdesk.files.path', data.path); } catch (e) { /* ignore */ }
-    } catch (e) {
-      els.filesList.textContent = '';
-      const empty = document.createElement('div');
-      empty.className = 'files-empty';
-      empty.textContent = 'Cannot read ' + (path || 'folder');
-      els.filesList.appendChild(empty);
-    }
+      const data = JSON.parse(textDecoder.decode(body));
+      state.clipboard.history = Array.isArray(data.items) ? data.items : [];
+      renderClipHistory();
+    } catch (e) { /* ignore */ }
   }
 
-  function renderFiles() {
-    const list = els.filesList;
-    if (!list) return;
-    list.textContent = '';
-    if (!state.files.entries.length) {
+  function fmtAgo(ts) {
+    if (!ts) return '';
+    const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (s < 5) return 'just now';
+    if (s < 60) return s + 's ago';
+    if (s < 3600) return Math.floor(s / 60) + 'm ago';
+    if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+    return Math.floor(s / 86400) + 'd ago';
+  }
+
+  function setClipStatus(text) {
+    if (els.clipStatus) els.clipStatus.textContent = text || '';
+  }
+
+  function renderClipHistory() {
+    const box = els.clipHistory;
+    if (!box) return;
+    const items = state.clipboard.history || [];
+    box.textContent = '';
+    if (!items.length) {
       const empty = document.createElement('div');
-      empty.className = 'files-empty';
-      empty.textContent = 'This folder is empty';
-      list.appendChild(empty);
+      empty.className = 'clip-empty';
+      empty.textContent = 'Copies from the desktop and from this browser will show up here.';
+      box.appendChild(empty);
       return;
     }
-    for (const entry of state.files.entries) {
-      const row = document.createElement('div');
-      row.className = 'file-row';
+    for (const item of items) {
+      const card = document.createElement('div');
+      card.className = 'clip-card';
 
-      const ico = document.createElement('span');
-      ico.className = 'file-ico';
-      ico.innerHTML = entry.dir
-        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
-        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
-      row.appendChild(ico);
+      const preview = document.createElement('div');
+      preview.className = 'clip-preview';
+      preview.textContent = item.preview || '';
+      card.appendChild(preview);
 
-      const name = document.createElement('button');
-      name.type = 'button';
-      name.className = 'file-name';
-      name.textContent = entry.name + (entry.link ? ' ↗' : '');
-      name.title = entry.name;
-      name.addEventListener('click', () => {
-        const full = joinPath(state.files.path, entry.name);
-        if (entry.dir) loadFiles(full);
-        else downloadFile(full);
-      });
-      row.appendChild(name);
+      const meta = document.createElement('div');
+      meta.className = 'clip-meta';
+      const src = document.createElement('span');
+      src.className = 'clip-src ' + (item.src ? 'browser' : 'desktop');
+      src.textContent = item.src ? 'Browser' : 'Desktop';
+      meta.appendChild(src);
+      const size = document.createElement('span');
+      size.textContent = fmtSize(item.len || 0);
+      meta.appendChild(size);
+      const time = document.createElement('span');
+      time.textContent = fmtAgo(item.ts);
+      meta.appendChild(time);
+      const grow = document.createElement('span');
+      grow.className = 'grow';
+      meta.appendChild(grow);
+      card.appendChild(meta);
 
-      const meta = document.createElement('span');
-      meta.className = 'file-meta';
-      meta.textContent = entry.dir ? 'folder' : fmtSize(entry.size);
-      row.appendChild(meta);
+      const actions = document.createElement('div');
+      actions.className = 'clip-actions';
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.textContent = 'Copy';
+      copy.title = 'Put this back on the clipboard (desktop + computer)';
+      copy.addEventListener('click', () => pickClip(item, false));
+      actions.appendChild(copy);
+      const paste = document.createElement('button');
+      paste.type = 'button';
+      paste.className = 'primary-ghost';
+      paste.textContent = 'Paste';
+      paste.title = 'Paste into the focused desktop window';
+      paste.addEventListener('click', () => pickClip(item, true));
+      actions.appendChild(paste);
+      card.appendChild(actions);
 
-      const actions = document.createElement('span');
-      actions.className = 'file-actions';
-      if (!entry.dir) {
-        const dl = document.createElement('button');
-        dl.type = 'button';
-        dl.title = 'Download';
-        dl.textContent = '↓';
-        dl.addEventListener('click', () => downloadFile(joinPath(state.files.path, entry.name)));
-        actions.appendChild(dl);
-      }
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.title = 'Delete';
-      del.textContent = '✕';
-      del.addEventListener('click', () => deleteFile(joinPath(state.files.path, entry.name), entry.name));
-      actions.appendChild(del);
-      row.appendChild(actions);
-
-      list.appendChild(row);
+      box.appendChild(card);
     }
   }
 
-  function downloadFile(path) {
-    const a = document.createElement('a');
-    a.href = BRIDGE_URL + '/files/download?path=' + encodeURIComponent(path);
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    toast('Downloading ' + path.split('/').pop(), 'ok');
-  }
-
-  async function deleteFile(path, name) {
-    if (!window.confirm('Delete "' + name + '" from the remote desktop?')) return;
-    try {
-      await bridgeFetch('/files/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: path }),
-      });
-      toast('Deleted ' + name, 'ok');
-      loadFiles(state.files.path);
-    } catch (e) {
-      toast('Delete failed', 'err');
+  function pickClip(item, paste) {
+    if (!state.ready || !item) return;
+    sendVds(VDS.CLIP_PICK, 0, 0, new Uint8Array([item.i & 0xff]));
+    if (paste) {
+      // Give the agent a moment to own the selection, then Ctrl+V.
+      setTimeout(() => {
+        sendKey(0xffe3, 1); // Control_L
+        setTimeout(() => {
+          sendKey(0x76, 1);
+          setTimeout(() => {
+            sendKey(0x76, 0);
+            sendKey(0xffe3, 0);
+          }, 22);
+        }, 22);
+      }, 70);
     }
+    toast(paste ? 'Pasted from history' : 'Copied from history', 'ok');
   }
 
-  function uploadFiles(fileList) {
-    const files = Array.from(fileList || []);
-    if (!files.length) return;
-    const dir = state.files.path || '/root/Desktop';
-    let index = 0;
-    const uploadNext = () => {
-      if (index >= files.length) {
-        if (els.uploadStatus) els.uploadStatus.textContent = 'Uploaded ' + files.length + ' file(s)';
-        toast('Uploaded ' + files.length + ' file(s) to ' + dir, 'ok');
-        loadFiles(dir);
-        return;
-      }
-      const file = files[index++];
-      const url = BRIDGE_URL + '/files/upload?path=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name);
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', url, true);
-      xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable && els.uploadStatus) {
-          els.uploadStatus.textContent = 'Uploading ' + file.name + ' · ' + Math.round((ev.loaded / ev.total) * 100) + '%';
-        }
-      };
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          uploadNext();
-        } else {
-          toast('Upload failed: ' + file.name, 'err');
-          uploadNext();
-        }
-      };
-      xhr.onerror = () => {
-        toast('Upload failed: ' + file.name, 'err');
-        uploadNext();
-      };
-      xhr.send(file);
-    };
-    uploadNext();
+  function sendComposerClipboard() {
+    let text = els.clipText ? els.clipText.value : '';
+    if (!text) {
+      toast('Nothing to send', 'warn');
+      return;
+    }
+    if (!sendClipboardSet(text)) {
+      toast('Not connected', 'err');
+      return;
+    }
+    setClipStatus('Sent to desktop · ' + text.length + ' chars');
+    toast('Sent to the desktop clipboard', 'ok');
   }
 
-  /* ---------------- quality presets ---------------- */
+  function clearClipHistory() {
+    sendVds(VDS.CLIP_CLEAR, 0, 0, null);
+    toast('Clipboard history cleared', 'ok');
+  }
 
   const QUALITY_PRESETS = {
     auto: { crf: 22, mbps: 6 },
@@ -1279,23 +1904,31 @@
     sendQuality();
   }
 
-  /* ---------------- side panel ---------------- */
+  /* ---------------- panel + navigation ---------------- */
 
   function setActiveTab(name) {
+    state.panelTab = name;
     els.tabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
     Object.keys(els.tabPanels).forEach((key) => {
       const panel = els.tabPanels[key];
       if (panel) panel.classList.toggle('active', key === name);
     });
+    els.dockButtons.forEach((b) => b.classList.toggle('active', b.dataset.panel === name));
+    if (name === 'clipboard') renderClipHistory();
     if (name === 'files' && !state.files.path) {
       let start = '/root/Desktop';
       try { start = localStorage.getItem('vdesk.files.path') || start; } catch (e) { /* ignore */ }
       loadFiles(start);
     }
+    if (name === 'settings') {
+      updateQualityPill();
+      drawGraph();
+    }
   }
 
-  function openPanel(tab) {
-    if (els.panel.classList.contains('open') && els.panel.dataset.tab === tab) {
+  function openPanel(tab, force) {
+    if (!els.tabPanels[tab]) tab = 'clipboard';
+    if (!force && els.panel.classList.contains('open') && els.panel.dataset.tab === tab) {
       closePanel();
       return;
     }
@@ -1303,18 +1936,14 @@
     els.panel.classList.add('open');
     els.panel.setAttribute('aria-hidden', 'false');
     setActiveTab(tab);
-    if (els.btnFiles) els.btnFiles.classList.toggle('active', tab === 'files');
-    if (els.btnSettings) els.btnSettings.classList.toggle('active', tab === 'settings');
   }
 
   function closePanel() {
     els.panel.classList.remove('open');
     els.panel.setAttribute('aria-hidden', 'true');
-    if (els.btnFiles) els.btnFiles.classList.remove('active');
-    if (els.btnSettings) els.btnSettings.classList.remove('active');
+    els.dockButtons.forEach((b) => b.classList.remove('active'));
+    state.panelTab = '';
   }
-
-  /* ---------------- input: mouse / wheel / keyboard ---------------- */
 
   function sendMouseMove(x, y) {
     const b = new Uint8Array(5);
@@ -1554,8 +2183,19 @@
           return;
         }
         if (isTypingTarget(e.target)) return;
-        if (e.key === 'Escape' && els.panel && els.panel.classList.contains('open')) {
-          closePanel();
+        if (e.key === 'Escape') {
+          if (state.palette.open) {
+            closePalette();
+            return;
+          }
+          if (els.panel && els.panel.classList.contains('open')) {
+            closePanel();
+            return;
+          }
+        }
+        if (!e.repeat && (e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyK') {
+          e.preventDefault();
+          openPalette();
           return;
         }
         if (!state.ready) return;
@@ -1664,7 +2304,148 @@
     });
   }
 
-  /* ---------------- fullscreen / UI buttons ---------------- */
+  /* ---------------- UI: toasts, palette, bindings ---------------- */
+
+  function toast(message, kind) {
+    if (!els.toasts) return;
+    const el = document.createElement('div');
+    el.className = 'toast' + (kind ? ' ' + kind : '');
+    el.textContent = message;
+    els.toasts.appendChild(el);
+    requestAnimationFrame(() => el.classList.add('show'));
+    setTimeout(() => {
+      el.classList.remove('show');
+      setTimeout(() => el.remove(), 250);
+    }, 2600);
+  }
+
+  /* ---------------- command palette ---------------- */
+
+  const PAL_ICONS = {
+    clip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>',
+    expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>',
+    spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+    paste: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 5h6M9 5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2"/><path d="M12 11v5M9.5 13.5L12 16l2.5-2.5"/></svg>',
+  };
+
+  function paletteActions() {
+    const items = [];
+    const add = (label, hint, icon, run) => items.push({ label, hint, icon, run });
+    add('Open clipboard history', 'panel', 'clip', () => openPanel('clipboard', true));
+    add('Open files', 'panel', 'folder', () => openPanel('files', true));
+    add('Open settings & connection', 'panel', 'gear', () => openPanel('settings', true));
+    add('Reconnect now', 'connection', 'refresh', () => {
+      reconnectNow();
+      toast('Reconnecting…', 'ok');
+    });
+    add('Toggle fullscreen', 'F11', 'expand', toggleFullscreen);
+    for (const mode of ['auto', 'high', 'balanced', 'low']) {
+      add('Stream quality: ' + mode.charAt(0).toUpperCase() + mode.slice(1), 'stream', 'spark', () => {
+        setQualityMode(mode);
+        toast('Quality: ' + mode, 'ok');
+      });
+    }
+    add('Clear clipboard history', 'clipboard', 'trash', clearClipHistory);
+    add('Copy connection diagnostics', 'debug', 'copy', copyDiagnostics);
+    for (const item of state.clipboard.history || []) {
+      const text = String(item.preview || '').replace(/\s+/g, ' ').trim();
+      const label = 'Paste: ' + (text.length > 46 ? text.slice(0, 46) + '…' : text || '(empty)');
+      add(label, item.src ? 'browser' : 'desktop', 'paste', () => pickClip(item, true));
+    }
+    return items;
+  }
+
+  function copyDiagnostics() {
+    const info = {
+      quality: qualityInfo().label,
+      rtt_ms: Math.round(state.rtt || 0),
+      fps: els.statFps ? els.statFps.textContent : null,
+      kbps: els.statKbps ? els.statKbps.textContent : null,
+      resolution: state.width + 'x' + state.height,
+      codec: state.codec,
+      agent: state.agentVersion,
+      proto: state.proto,
+      caps: state.caps,
+      server: state.serverStats,
+      flow: state.flowLevel,
+      qualityMode: state.qualityMode,
+      crf: state.crf,
+      maxrateMbps: state.maxrateMbps,
+    };
+    const text = JSON.stringify(info, null, 2);
+    writeLocalClipboard(text).then(() => toast('Diagnostics copied to your clipboard', 'ok'));
+  }
+
+  function renderPalette() {
+    const list = els.paletteList;
+    if (!list) return;
+    const q = (els.paletteInput ? els.paletteInput.value : '').trim().toLowerCase();
+    let items = paletteActions();
+    if (q) items = items.filter((it) => it.label.toLowerCase().includes(q) || (it.hint || '').toLowerCase().includes(q));
+    state.palette.items = items.slice(0, 40);
+    if (state.palette.index >= state.palette.items.length) state.palette.index = 0;
+    list.textContent = '';
+    if (!state.palette.items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'palette-item';
+      empty.textContent = 'No matching command';
+      list.appendChild(empty);
+      return;
+    }
+    state.palette.items.forEach((item, i) => {
+      const row = document.createElement('div');
+      row.className = 'palette-item' + (i === state.palette.index ? ' active' : '');
+      row.setAttribute('role', 'option');
+      const ico = document.createElement('span');
+      ico.className = 'p-ico';
+      ico.innerHTML = PAL_ICONS[item.icon] || '';
+      row.appendChild(ico);
+      const label = document.createElement('span');
+      label.className = 'p-label';
+      label.textContent = item.label;
+      row.appendChild(label);
+      const hint = document.createElement('span');
+      hint.className = 'p-hint';
+      hint.textContent = item.hint || '';
+      row.appendChild(hint);
+      row.addEventListener('mouseenter', () => {
+        state.palette.index = i;
+        renderPalette();
+      });
+      row.addEventListener('click', () => runPaletteItem(item));
+      list.appendChild(row);
+    });
+  }
+
+  function runPaletteItem(item) {
+    closePalette();
+    if (item && item.run) item.run();
+  }
+
+  function openPalette() {
+    if (!els.palette) return;
+    state.palette.open = true;
+    state.palette.index = 0;
+    els.palette.classList.remove('hidden');
+    if (els.paletteInput) {
+      els.paletteInput.value = '';
+      els.paletteInput.focus();
+    }
+    renderPalette();
+  }
+
+  function closePalette() {
+    if (!els.palette) return;
+    state.palette.open = false;
+    els.palette.classList.add('hidden');
+  }
+
+  /* ---------------- fullscreen ---------------- */
 
   function toggleFullscreen() {
     if (document.fullscreenElement) {
@@ -1674,69 +2455,162 @@
     }
   }
 
+  /* ---------------- drag & drop (files + folders) ---------------- */
+
+  function entryFiles(entry, prefix) {
+    return new Promise((resolve) => {
+      if (entry.isFile) {
+        entry.file(
+          (f) => {
+            try {
+              Object.defineProperty(f, 'webkitRelativePath', { value: prefix + f.name, configurable: true });
+            } catch (e) { /* ignore */ }
+            resolve([f]);
+          },
+          () => resolve([])
+        );
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        const all = [];
+        const read = () => {
+          reader.readEntries(
+            (batch) => {
+              if (!batch.length) {
+                Promise.all(all.map((e) => entryFiles(e, prefix + entry.name + '/'))).then((nested) => {
+                  resolve([].concat(...nested));
+                });
+                return;
+              }
+              all.push(...batch);
+              read();
+            },
+            () => resolve([])
+          );
+        };
+        read();
+      } else {
+        resolve([]);
+      }
+    });
+  }
+
+  function collectDropped(dataTransfer) {
+    const items = Array.from(dataTransfer.items || []);
+    const roots = [];
+    const plain = [];
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+      if (entry) roots.push(entry);
+      else {
+        const f = item.getAsFile();
+        if (f) plain.push(f);
+      }
+    }
+    if (!roots.length) return Promise.resolve(plain.length ? plain : Array.from(dataTransfer.files || []));
+    return Promise.all(roots.map((e) => entryFiles(e, ''))).then((groups) => plain.concat(...groups));
+  }
+
+  /* ---------------- bindings ---------------- */
+
   function bindUi() {
-    els.btnFull.addEventListener('click', toggleFullscreen);
     document.addEventListener('fullscreenchange', () => {
       const on = !!document.fullscreenElement;
       document.body.classList.toggle('fullscreen', on);
       document.body.classList.remove('bar-visible');
-      els.btnFull.classList.toggle('active', on);
+      els.dockFull.classList.toggle('active', on);
       setTimeout(fit, 60);
     });
     document.addEventListener('mousemove', (e) => {
       if (!document.fullscreenElement) return;
-      document.body.classList.toggle('bar-visible', e.clientY <= 64);
+      document.body.classList.toggle('bar-visible', e.clientY <= 64 || e.clientY >= window.innerHeight - 80);
     });
 
-    els.btnLogout.addEventListener('click', () => {
-      state.manualClose = true;
-      try {
-        if (state.ws) state.ws.close();
-      } catch (e) { /* ignore */ }
-    });
-
+    els.dockFull.addEventListener('click', toggleFullscreen);
+    if (els.btnPalette) els.btnPalette.addEventListener('click', openPalette);
+    if (els.btnLogout) {
+      els.btnLogout.addEventListener('click', () => {
+        state.manualClose = true;
+        try {
+          if (state.ws) state.ws.close();
+        } catch (e) { /* ignore */ }
+      });
+    }
     els.veilBtn.addEventListener('click', () => {
-      if (state.fatal) {
-        location.reload();
-      } else {
-        reconnectNow();
-      }
+      if (state.fatal) location.reload();
+      else reconnectNow();
     });
-
-    // ----- side panel -----
-    if (els.btnFiles) els.btnFiles.addEventListener('click', () => openPanel('files'));
-    if (els.btnSettings) els.btnSettings.addEventListener('click', () => openPanel('settings'));
-    if (els.panelClose) els.panelClose.addEventListener('click', closePanel);
-    els.tabs.forEach((t) => t.addEventListener('click', () => {
-      els.panel.dataset.tab = t.dataset.tab;
-      setActiveTab(t.dataset.tab);
-      if (els.btnFiles) els.btnFiles.classList.toggle('active', t.dataset.tab === 'files');
-      if (els.btnSettings) els.btnSettings.classList.toggle('active', t.dataset.tab === 'settings');
-    }));
     if (els.btnReconnect) els.btnReconnect.addEventListener('click', reconnectNow);
+    if (els.qualityPill) els.qualityPill.addEventListener('click', () => openPanel('settings', true));
 
-    // ----- files -----
+    // dock + tabs + close
+    els.dockButtons.forEach((b) => b.addEventListener('click', () => openPanel(b.dataset.panel)));
+    els.tabs.forEach((t) =>
+      t.addEventListener('click', () => {
+        els.panel.dataset.tab = t.dataset.tab;
+        setActiveTab(t.dataset.tab);
+      })
+    );
+    if (els.panelClose) els.panelClose.addEventListener('click', closePanel);
+
+    // clipboard panel
+    if (els.clipSend) els.clipSend.addEventListener('click', sendComposerClipboard);
+    if (els.clipClear) els.clipClear.addEventListener('click', clearClipHistory);
+    if (els.clipText) {
+      els.clipText.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          sendComposerClipboard();
+        }
+      });
+    }
+
+    // files panel
     if (els.filesRefresh) els.filesRefresh.addEventListener('click', () => loadFiles(state.files.path || '/root/Desktop'));
-    if (els.filesUp) els.filesUp.addEventListener('click', () => { if (state.files.parent) loadFiles(state.files.parent); });
-    if (els.filesUpload) els.filesUpload.addEventListener('click', () => { if (els.fileInput) els.fileInput.click(); });
-    if (els.fileInput) els.fileInput.addEventListener('change', () => {
-      uploadFiles(els.fileInput.files);
-      els.fileInput.value = '';
-    });
-    if (els.filesMkdir) els.filesMkdir.addEventListener('click', async () => {
-      const name = window.prompt('Folder name');
-      if (!name) return;
-      try {
-        await bridgeFetch('/files/mkdir', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: joinPath(state.files.path || '/root/Desktop', name) }),
-        });
-        loadFiles(state.files.path || '/root/Desktop');
-      } catch (e) {
-        toast('Could not create folder', 'err');
-      }
-    });
+    if (els.filesUp) {
+      els.filesUp.addEventListener('click', () => {
+        if (state.files.parent) loadFiles(state.files.parent);
+      });
+    }
+    if (els.filesUpload) els.filesUpload.addEventListener('click', () => els.fileInput && els.fileInput.click());
+    if (els.filesUploadDir) els.filesUploadDir.addEventListener('click', () => els.dirInput && els.dirInput.click());
+    if (els.filesMkdir) els.filesMkdir.addEventListener('click', createFolder);
+    if (els.fileInput) {
+      els.fileInput.addEventListener('change', () => {
+        uploadFiles(els.fileInput.files);
+        els.fileInput.value = '';
+      });
+    }
+    if (els.dirInput) {
+      els.dirInput.addEventListener('change', () => {
+        uploadFiles(els.dirInput.files);
+        els.dirInput.value = '';
+      });
+    }
+    if (els.filesSearch) {
+      els.filesSearch.addEventListener('input', () => {
+        state.files.filter = els.filesSearch.value || '';
+        renderFiles();
+      });
+    }
+    if (els.filesSort) {
+      els.filesSort.addEventListener('change', () => {
+        state.files.sort = els.filesSort.value;
+        renderFiles();
+      });
+    }
+    if (els.filesBulkDelete) {
+      els.filesBulkDelete.addEventListener('click', () => {
+        deletePaths(Array.from(state.files.selected));
+      });
+    }
+    if (els.filesBulkClear) {
+      els.filesBulkClear.addEventListener('click', () => {
+        state.files.selected.clear();
+        renderFiles();
+        updateBulkBar();
+      });
+    }
 
     // drag & drop upload
     let dragDepth = 0;
@@ -1747,7 +2621,9 @@
       dragDepth++;
       if (els.dropOverlay) els.dropOverlay.classList.remove('hidden');
     });
-    window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    window.addEventListener('dragover', (e) => {
+      if (hasFiles(e)) e.preventDefault();
+    });
     window.addEventListener('dragleave', () => {
       dragDepth = Math.max(0, dragDepth - 1);
       if (!dragDepth && els.dropOverlay) els.dropOverlay.classList.add('hidden');
@@ -1757,10 +2633,45 @@
       e.preventDefault();
       dragDepth = 0;
       if (els.dropOverlay) els.dropOverlay.classList.add('hidden');
-      uploadFiles(e.dataTransfer.files);
+      collectDropped(e.dataTransfer).then((files) => {
+        if (files && files.length) uploadFiles(files);
+      });
     });
 
-    // ----- settings -----
+    // palette
+    if (els.paletteInput) {
+      els.paletteInput.addEventListener('input', () => {
+        state.palette.index = 0;
+        renderPalette();
+      });
+      els.paletteInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closePalette();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          state.palette.index = Math.min(state.palette.items.length - 1, state.palette.index + 1);
+          renderPalette();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          state.palette.index = Math.max(0, state.palette.index - 1);
+          renderPalette();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          runPaletteItem(state.palette.items[state.palette.index]);
+        } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
+          e.preventDefault();
+          closePalette();
+        }
+      });
+    }
+    if (els.palette) {
+      els.palette.addEventListener('mousedown', (e) => {
+        if (e.target === els.palette) closePalette();
+      });
+    }
+
+    // settings: quality + stats visibility
     if (els.qualityGroup) {
       els.qualityGroup.querySelectorAll('button').forEach((b) => {
         b.addEventListener('click', () => setQualityMode(b.dataset.quality));
@@ -1797,7 +2708,10 @@
       const ro = new ResizeObserver(() => fit());
       ro.observe(els.stage);
     }
-    window.addEventListener('resize', fit);
+    window.addEventListener('resize', () => {
+      fit();
+      if (state.panelTab === 'settings') drawGraph();
+    });
 
     // Adaptive quality: nudge CRF / max bitrate towards the measured link
     // (only in Auto mode; manual presets stay where the user put them).
@@ -1808,7 +2722,7 @@
       const rtt = state.rtt || 0;
       let crf = state.crf;
       let mbps = state.maxrateMbps;
-      if (rtt > 150 || q > 4) {
+      if (rtt > 150 || q > 4 || state.flowLevel > 0) {
         crf = Math.min(40, crf + 4);
         mbps = Math.max(1, mbps - 1);
       } else if (rtt > 0 && rtt < 60 && q === 0) {
@@ -1834,10 +2748,13 @@
       const frames = state.frameCount - first.frames;
       const fps = frames / dt;
       const kbps = ((state.byteCount - first.bytes) * 8) / dt / 1000;
+      state.kbps = kbps;
       els.statFps.textContent = frames > 0 ? (fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1)) : '0';
       els.statKbps.textContent = String(Math.round(kbps));
-      if (els.infoFrames) els.infoFrames.textContent = String(state.framesTotal);
     }, 500);
+
+    setInterval(pushTelemetry, 1000);
+    setInterval(updateQualityPill, 2000);
   }
 
   /* ---------------- init ---------------- */
@@ -1874,3 +2791,4 @@
 
   init();
 })();
+

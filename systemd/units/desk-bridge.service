@@ -4,6 +4,7 @@ After=local-fs.target
 
 [Service]
 Type=simple
+Environment=DESK_BRIDGE_ACCEL=1
 ExecStart=/usr/bin/python3 /system-init/gateway/desk_bridge.py
 Restart=always
 RestartSec=2

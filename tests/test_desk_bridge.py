@@ -130,3 +130,103 @@ def test_clipboard_roundtrip_with_fake_xclip(bridge, tmp_path, monkeypatch):
     args = args_file.read_text()
     assert args.count("-t UTF8_STRING") == 2
     assert "-t UTF-8\n" not in args
+
+
+def test_chunked_upload_out_of_order(bridge):
+    _mod, port, tmp = bridge
+    desktop = tmp / "Desktop"
+    data = bytes((i * 7) & 0xFF for i in range(2 * 1024 * 1024 + 12345))
+    code, resp = _req(
+        port, "POST", "/files/upload/init",
+        json.dumps({"dir": str(desktop), "name": "big.bin", "size": len(data)}).encode(),
+        {"Content-Type": "application/json"},
+    )
+    assert code == 200
+    info = json.loads(resp)
+    uid, chunk = info["id"], info["chunk_size"]
+    assert chunk == 1024 * 1024
+    offsets = list(range(0, len(data), chunk))
+    assert len(offsets) == 3
+    for off in reversed(offsets):  # parallel chunks can finish in any order
+        body = data[off:off + chunk]
+        code, resp = _req(port, "PUT", f"/files/upload/chunk?id={uid}&offset={off}", body)
+        assert code == 200
+        assert json.loads(resp)["ok"] is True
+    code, resp = _req(
+        port, "POST", "/files/upload/finish",
+        json.dumps({"id": uid}).encode(), {"Content-Type": "application/json"},
+    )
+    assert code == 200
+    out = json.loads(resp)
+    assert out["path"] == str(desktop / "big.bin")
+    assert (desktop / "big.bin").read_bytes() == data
+
+
+def test_chunked_upload_incomplete_and_abort(bridge):
+    _mod, port, tmp = bridge
+    desktop = tmp / "Desktop"
+    code, resp = _req(
+        port, "POST", "/files/upload/init",
+        json.dumps({"dir": str(desktop), "name": "part.bin", "size": 100}).encode(),
+        {"Content-Type": "application/json"},
+    )
+    uid = json.loads(resp)["id"]
+    code, resp = _req(port, "PUT", f"/files/upload/chunk?id={uid}&offset=0", b"x" * 50)
+    assert code == 200
+    code, resp = _req(
+        port, "POST", "/files/upload/finish",
+        json.dumps({"id": uid}).encode(), {"Content-Type": "application/json"},
+    )
+    assert code == 400
+    assert json.loads(resp)["error"] == "incomplete"
+    code, resp = _req(
+        port, "POST", "/files/upload/abort",
+        json.dumps({"id": uid}).encode(), {"Content-Type": "application/json"},
+    )
+    assert code == 200
+    assert not list(desktop.glob(".vdesk-*.part"))
+
+
+def test_rename_and_bulk_delete(bridge):
+    _mod, port, tmp = bridge
+    desktop = tmp / "Desktop"
+    (desktop / "a.txt").write_text("a")
+    (desktop / "b.txt").write_text("b")
+    code, resp = _req(
+        port, "POST", "/files/rename",
+        json.dumps({"path": str(desktop / "a.txt"), "name": "renamed.txt"}).encode(),
+        {"Content-Type": "application/json"},
+    )
+    assert code == 200
+    assert (desktop / "renamed.txt").read_text() == "a"
+    assert not (desktop / "a.txt").exists()
+    code, _ = _req(
+        port, "POST", "/files/rename",
+        json.dumps({"path": str(desktop / "renamed.txt"), "name": "b.txt"}).encode(),
+        {"Content-Type": "application/json"},
+    )
+    assert code == 409
+    code, resp = _req(
+        port, "POST", "/files/delete",
+        json.dumps({"paths": [str(desktop / "renamed.txt"), str(desktop / "b.txt")]}).encode(),
+        {"Content-Type": "application/json"},
+    )
+    assert code == 200
+    assert json.loads(resp)["deleted"] == 2
+    assert list(desktop.iterdir()) == []
+
+
+def test_download_x_accel_redirect(bridge, monkeypatch):
+    mod, port, tmp = bridge
+    desktop = tmp / "Desktop"
+    (desktop / "my file.txt").write_text("hello")
+    monkeypatch.setattr(mod, "ACCEL", True)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", "/files/download?path=" + urllib.parse.quote(str(desktop / "my file.txt")))
+    res = conn.getresponse()
+    body = res.read()
+    conn.close()
+    assert res.status == 200
+    assert body == b""
+    assert res.getheader("X-Accel-Redirect") == "/_files_internal" + urllib.parse.quote(str(desktop / "my file.txt"), safe="/")
+    assert "my%20file.txt" in res.getheader("Content-Disposition")
