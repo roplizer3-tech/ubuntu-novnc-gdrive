@@ -408,7 +408,16 @@ def apply_geometry(pid: int, entry: dict, timeout: float = 12.0) -> bool:
     return False
 
 
+def _log_signal(signum, _frame):  # noqa: ANN001
+    log(f"restore: got signal {signum}")
+
+
 def restore(display: str | None = None) -> int:
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _log_signal)
+        except (OSError, ValueError):
+            pass
     try:
         return _restore(display)
     except Exception as exc:  # pragma: no cover - defensive
@@ -432,7 +441,8 @@ def _restore(display: str | None = None) -> int:
     if not wait_for_wm(90.0):
         log("restore: window manager did not appear")
         return 1
-    log("restore: window manager ready")
+    log(f"restore: window manager ready (pid={os.getpid()}, "
+        f"windows={len(data.get('windows', []))}, units={len(data.get('units', []))})")
 
     # 1) restart services that were running but not enabled (enabled units
     #    are started by the entrypoint on every boot).
@@ -446,6 +456,7 @@ def _restore(display: str | None = None) -> int:
         if not unit_is_active(unit, user_mode):
             log(f"restore: starting unit {unit} (user={user_mode})")
             start_unit(unit, user_mode)
+    log("restore: units done")
 
     # 2) relaunch user applications (skipping anything already running)
     env_base = _env(display)
@@ -462,6 +473,7 @@ def _restore(display: str | None = None) -> int:
         elif not os.path.exists(exe):
             log(f"restore: executable missing: {exe}")
             continue
+        log(f"restore: launching {' '.join(cmd)}")
         if _is_running(cmd):
             log(f"restore: already running: {' '.join(cmd)}")
             continue

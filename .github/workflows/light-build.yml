@@ -180,6 +180,13 @@ jobs:
               echo "--- session-keeper.out ---"; cat /run/session-keeper.out || true
               echo "--- processes ---"; ps -eo pid,ppid,comm,args | grep -E "session-keeper|xfce4-terminal|xfce4-session|xfwm4" | grep -v grep || true
               echo "--- wmctrl ---"; DISPLAY=:1 wmctrl -l -G -p || true
+              echo "--- ps tree ---"; ps -eo pid,ppid,stat,comm,args | head -50 || true
+              echo "--- manual restore ---"
+              printf '{"version":1,"windows":[{"pid":1,"cmdline":["xfce4-terminal","--working-directory=/root"],"cwd":"/","env":{},"desktop":0,"x":10,"y":10,"w":600,"h":400,"title":"T"}],"units":[]}' > /persist/session/session.json
+              DISPLAY=:1 timeout 30 python3 /system-init/scripts/session-keeper.py --restore; echo "manual_rc=$?"
+              sleep 3
+              pgrep -af xfce4-terminal || true
+              cat /persist/session/session-keeper.log || true
               exit 1
             fi
             pgrep -x xfce4-terminal
