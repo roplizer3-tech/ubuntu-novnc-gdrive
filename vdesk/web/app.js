@@ -1565,7 +1565,7 @@
     });
     document.addEventListener('mousemove', (e) => {
       if (!document.fullscreenElement) return;
-      document.body.classList.toggle('bar-visible', e.clientY <= 6);
+      document.body.classList.toggle('bar-visible', e.clientY <= 64);
     });
 
     els.btnLogout.addEventListener('click', () => {
@@ -1644,8 +1644,7 @@
       if (els.dropOverlay) els.dropOverlay.classList.remove('hidden');
     });
     window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
-    window.addEventListener('dragleave', (e) => {
-      if (!hasFiles(e)) return;
+    window.addEventListener('dragleave', () => {
       dragDepth = Math.max(0, dragDepth - 1);
       if (!dragDepth && els.dropOverlay) els.dropOverlay.classList.add('hidden');
     });

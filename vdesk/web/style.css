@@ -427,9 +427,7 @@ html, body {
 .row { display: flex; gap: 8px; }
 .row > * { flex: 1 1 0; }
 
-button.primary,
-button.secondary,
-.tab-panel button:not(.icon-btn):not(.tab):not(.segmented button) {
+.row button {
   appearance: none;
   font: inherit;
   font-size: 12.5px;
@@ -443,15 +441,16 @@ button.secondary,
   transition: border-color .15s, background .15s, transform .08s;
 }
 
-.tab-panel button.primary {
+.row button:hover { border-color: var(--border-strong); }
+.row button:active { transform: translateY(1px); }
+
+.row button.primary {
   border-color: rgba(122, 162, 247, .5);
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   color: #071018;
 }
 
-.tab-panel button.primary:hover { filter: brightness(1.08); }
-.tab-panel button:not(.icon-btn):not(.tab):not(.segmented button):active { transform: translateY(1px); }
-.tab-panel button:not(.icon-btn):not(.tab):not(.segmented button):hover { border-color: var(--border-strong); }
+.row button.primary:hover { filter: brightness(1.08); }
 
 textarea {
   width: 100%;
