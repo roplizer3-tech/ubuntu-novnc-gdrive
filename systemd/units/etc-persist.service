@@ -1,0 +1,12 @@
+[Unit]
+Description=Persist /etc changes on the /persist volume
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /system-init/scripts/etc-persist.py --daemon
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

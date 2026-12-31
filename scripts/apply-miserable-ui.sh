@@ -58,6 +58,45 @@ XML
   </property>
 </channel>
 XML
+    WALLPAPER=""
+    for w in /usr/share/backgrounds/miserable/desinight.png /usr/share/backgrounds/miserable/wave.png; do
+      [ -f "$w" ] && { WALLPAPER="$w"; break; }
+    done
+    if [ -n "$WALLPAPER" ]; then
+      cat > "$xfdir/xfce4-desktop.xml" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorscreen" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="last-image" type="string" value="$WALLPAPER"/>
+          <property name="image-style" type="int" value="5"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="last-image" type="string" value="$WALLPAPER"/>
+          <property name="image-style" type="int" value="5"/>
+        </property>
+        <property name="workspace2" type="empty">
+          <property name="last-image" type="string" value="$WALLPAPER"/>
+          <property name="image-style" type="int" value="5"/>
+        </property>
+        <property name="workspace3" type="empty">
+          <property name="last-image" type="string" value="$WALLPAPER"/>
+          <property name="image-style" type="int" value="5"/>
+        </property>
+      </property>
+      <property name="monitor0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="last-image" type="string" value="$WALLPAPER"/>
+          <property name="image-style" type="int" value="5"/>
+        </property>
+      </property>
+    </property>
+  </property>
+</channel>
+XML
+    fi
     ;;
 
   settings)

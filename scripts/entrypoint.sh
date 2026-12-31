@@ -56,11 +56,6 @@ TAILSCALE_FUNNEL='${TAILSCALE_FUNNEL:-false}'
 EOF
 chmod 600 /run/secrets/tailscale.env
 
-if [ -n "${TZ:-}" ] && [ -f "/usr/share/zoneinfo/${TZ}" ]; then
-  ln -sfn "/usr/share/zoneinfo/${TZ}" /etc/localtime
-  echo "$TZ" > /etc/timezone
-fi
-
 # Unset secrets from main environment before restoring/launching services
 unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_TEST_DIR \
   BACKUP_NAME BACKUP_INTERVAL BACKUP_KEEP \
@@ -177,7 +172,12 @@ if [ "$SAME_FS" = "true" ]; then
   echo "$IMAGE_VER" > /run/persist-meta/.image_version
   rm -rf /persist/var /persist/.image_version /persist/.backup_format 2>/dev/null || true
 else
+  # ---------------------------------------------------------------------
+  # Real volume mounted at /persist: keep the whole mutable system tree on
+  # it, so the container behaves like a distro installed on a real disk.
+  # ---------------------------------------------------------------------
   if [ ! -e /persist/usr ]; then
+    echo "[entrypoint] Seeding /persist/usr from image..."
     cp -a /usr /persist/usr
     echo "$IMAGE_VER" > /persist/.image_version
   elif [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
@@ -194,30 +194,61 @@ else
     rm -rf /usr.bak
   fi
 
-  for dir in "${PERSIST_DIRS[@]}"; do
+  # Every mutable top-level directory is a symlink onto the volume. /var and
+  # /tmp are included as whole trees (not selected subdirectories), so
+  # packages, logs, caches, web roots, temp files, etc. all persist.
+  for dir in /root /home /opt /srv /boot /mnt /media /var /tmp; do
     target="/persist${dir}"
+    if [ -L "$dir" ]; then
+      continue
+    fi
     if [ ! -e "$target" ]; then
+      echo "[entrypoint] Seeding $target from image..."
       mkdir -p "$(dirname "$target")"
-      if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+      if [ -d "$dir" ]; then
         cp -a "$dir" "$target"
       else
         mkdir -p "$target"
       fi
+    elif [ "$IMAGE_VER" != "$PERSIST_VER" ]; then
+      # Image upgrade: bring in new defaults without clobbering user data.
+      # Legacy volumes kept /var/lib/{apt,dpkg,tailscale} as symlinks into
+      # /persist/var; --update=none skips those existing targets.
+      cp -a --update=none "$dir/." "$target/" 2>/dev/null || true
     fi
-    if [ ! -L "$dir" ]; then
-      rm -rf "$dir"
-      mkdir -p "$(dirname "$dir")"
-      ln -sfn "$target" "$dir"
-    fi
+    rm -rf "$dir"
+    mkdir -p "$(dirname "$dir")"
+    ln -sfn "$target" "$dir"
   done
 
-  if [ -d /persist/etc ]; then
-    tar -C /persist/etc --exclude=resolv.conf --exclude=hostname --exclude=hosts -cf - . \
-      | tar -C /etc -xf -
+  # /tmp persists like a disk install, but runtime sockets and locks from the
+  # previous boot must not survive (X11, ICE, font server, XDG runtime dir).
+  if [ -d /persist/tmp ]; then
+    rm -rf /persist/tmp/.X11-unix /persist/tmp/.ICE-unix /persist/tmp/.font-unix \
+      /persist/tmp/.XIM-unix /persist/tmp/.Test-unix /persist/tmp/.X*-lock \
+      /persist/tmp/runtime-root 2>/dev/null || true
+    mkdir -p /persist/tmp/.X11-unix /persist/tmp/runtime-root
+    chmod 1777 /persist/tmp /persist/tmp/.X11-unix
+    chmod 700 /persist/tmp/runtime-root
   fi
+
+  # /etc cannot be a symlink (the runtime bind-mounts /etc/hosts, /etc/hostname
+  # and /etc/resolv.conf inside it). Seed it once, overlay persisted values on
+  # every boot, then etc-persist.service mirrors every live change.
+  if [ -x /system-init/scripts/etc-persist.py ]; then
+    /system-init/scripts/etc-persist.py --overlay || true
+  fi
+  command -v ldconfig >/dev/null 2>&1 && ldconfig >/dev/null 2>&1 || true
 
   cp -a /persist/.image_version /run/persist-meta/.image_version 2>/dev/null || echo "$IMAGE_VER" > /run/persist-meta/.image_version
   rm -f /persist/.backup_format 2>/dev/null || true
+fi
+
+# Apply the configured timezone after /etc is restored so TZ wins over
+# persisted values and is mirrored back by etc-persist.
+if [ -n "${TZ:-}" ] && [ -f "/usr/share/zoneinfo/${TZ}" ]; then
+  ln -sfn "/usr/share/zoneinfo/${TZ}" /etc/localtime
+  echo "$TZ" > /etc/timezone
 fi
 
 # Reconcile any new system groups/users from base image missing in restored /etc
@@ -355,6 +386,10 @@ for unit in /system-init/units/*.service; do
     /system-init/bin/systemctl disable "$base" >/dev/null 2>&1 || true
     continue
   fi
+  if [ "$base" = "etc-persist.service" ] && [ "$SAME_FS" = "true" ]; then
+    /system-init/bin/systemctl disable "$base" >/dev/null 2>&1 || true
+    continue
+  fi
   /system-init/bin/systemctl enable "$base" >/dev/null 2>&1 || true
 done
 
@@ -364,10 +399,19 @@ if [ -x /system-init/scripts/apply-miserable-ui.sh ]; then
   /system-init/scripts/apply-miserable-ui.sh files >/dev/null 2>&1 || true
 fi
 
+# Persist every /etc change the entrypoint itself made during boot, then keep
+# watching live changes with etc-persist.service.
+if [ -x /system-init/scripts/etc-persist.py ] && [ "$SAME_FS" != "true" ]; then
+  /system-init/scripts/etc-persist.py --sync >/dev/null 2>&1 || true
+fi
+
 # 7. Start services via simulated systemd
 echo "[entrypoint] Starting simulated systemd services..."
 /system-init/bin/systemctl start cproc-sync.service
 sleep 1
+if [ "$SAME_FS" != "true" ]; then
+  /system-init/bin/systemctl start etc-persist.service || true
+fi
 START_UNITS="vdesk.service desktop-auth.service port-gateway.service gateway-nginx.service tailscale.service"
 if [ "$BACKUP_ENABLED_EFFECTIVE" = "true" ]; then
   START_UNITS="$START_UNITS telegram-backup.service"
@@ -381,7 +425,7 @@ for want in /etc/systemd/system/multi-user.target.wants/*.service; do
   [ -e "$want" ] || continue
   unit_name="$(basename "$want")"
   case "$unit_name" in
-    cproc-sync.service|vdesk.service|desktop-auth.service|port-gateway.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service) continue ;;
+    cproc-sync.service|vdesk.service|desktop-auth.service|port-gateway.service|gateway-nginx.service|nginx.service|e2scrub_reap.service|tailscale.service|telegram-backup.service|etc-persist.service) continue ;;
     *) /system-init/bin/systemctl start "$unit_name" || true ;;
   esac
 done
@@ -405,7 +449,7 @@ cleanup() {
   if [ "${BACKUP_ENABLED_EFFECTIVE:-true}" = "true" ]; then
     /system-init/scripts/telegram-persist.sh backup || true
   fi
-  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service desktop-auth.service vdesk.service telegram-backup.service cproc-sync.service || true
+  /system-init/bin/systemctl stop tailscale.service gateway-nginx.service port-gateway.service desktop-auth.service vdesk.service telegram-backup.service cproc-sync.service etc-persist.service || true
   exit 0
 }
 trap cleanup TERM INT

@@ -29,6 +29,12 @@ jobs:
           gcc -O2 -Wall -Wextra -o /tmp/test_palette vdesk/tools/test_palette.c
           /tmp/test_palette
 
+      - name: etc-persist unit tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-pytest
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests/test_etc_persist.py -q
+
       - name: Build light image
         run: |
           docker build -f Dockerfile.light -t vdesk-light:ci .
@@ -37,11 +43,13 @@ jobs:
       - name: Boot + smoke test
         run: |
           set -euo pipefail
+          docker volume rm ci-persist >/dev/null 2>&1 || true
+          docker volume create ci-persist >/dev/null
           docker run -d --name ci-light --memory=2048m --cpus=2 \
-            -p 6080:6080 -e VNC_PASSWORD=citestpass vdesk-light:ci
+            -p 6080:6080 -v ci-persist:/persist -e VNC_PASSWORD=citestpass vdesk-light:ci
           trap 'docker logs ci-light 2>/dev/null | tail -40 || true' ERR
           READY=0
-          for i in $(seq 1 90); do
+          for i in $(seq 1 150); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/ || true)
             if [ "$code" = "302" ]; then READY=1; break; fi
             sleep 2
@@ -56,7 +64,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v7.1.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v7.2.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -76,10 +84,64 @@ jobs:
             test -x /system-init/bin/tailscale
             /system-init/bin/tailscale version | head -1
             systemctl is-active tailscale.service | grep -q active
+            test -f /usr/share/backgrounds/miserable/desinight.png
+            grep -q "desinight.png" /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+            test -L /usr && test -L /var && test -L /tmp && test -L /root && test -L /opt && test -L /srv
+            test ! -L /etc
+            systemctl is-active etc-persist.service | grep -q active
             echo LIGHT_SMOKE_OK
           '
           docker exec ci-light bash -c 'grep -q "^BACKUP_ENABLED=.false.$" /run/secrets/telegram.env'
           docker logs ci-light | tail -20
+
+      - name: Persistence test (volume across restart)
+        run: |
+          set -euo pipefail
+          docker exec ci-light bash -c '
+            set -e
+            echo "persist-etc" > /etc/ci-persist-test.conf
+            mkdir -p /var/www /srv/ci
+            echo "persist-var" > /var/www/ci.html
+            echo "persist-cache" > /var/cache/ci-cache.txt
+            echo "persist-vartmp" > /var/tmp/ci-vartmp.txt
+            echo "persist-srv" > /srv/ci/file.txt
+            echo "persist-tmp" > /tmp/ci-tmp.txt
+            echo "persist-usr" > /usr/local/bin/ci-persist-bin
+            echo "persist-opt" > /opt/ci-opt.txt
+            echo "persist-root" > /root/ci-root.txt
+            rm -f /etc/issue
+            sleep 2
+            test -f /persist/etc/ci-persist-test.conf
+            test -f /persist/var/www/ci.html
+            test -f /persist/srv/ci/file.txt
+            test -f /persist/tmp/ci-tmp.txt
+            test ! -e /persist/etc/issue
+            echo LIVE_MIRROR_OK
+          '
+          docker restart ci-light
+          READY=0
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/ || true)
+            if [ "$code" = "302" ]; then READY=1; break; fi
+            sleep 2
+          done
+          if [ "$READY" != "1" ]; then
+            echo "ERROR: container did not come back after restart"
+            docker logs ci-light | tail -60
+            exit 1
+          fi
+          docker exec ci-light bash -c '
+            set -e
+            for f in /etc/ci-persist-test.conf /var/www/ci.html /var/cache/ci-cache.txt \
+                     /var/tmp/ci-vartmp.txt /srv/ci/file.txt /tmp/ci-tmp.txt \
+                     /usr/local/bin/ci-persist-bin /opt/ci-opt.txt /root/ci-root.txt; do
+              test -f "$f" || { echo "MISSING $f"; exit 1; }
+            done
+            test ! -e /etc/issue
+            systemctl is-active etc-persist.service | grep -q active
+            echo PERSISTENCE_OK
+          '
+          docker logs ci-light | tail -25
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push'

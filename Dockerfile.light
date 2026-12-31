@@ -108,6 +108,9 @@ RUN set -eux; \
     cp -a /tmp/mx/home/.themes/cirkles /usr/share/themes/; \
     cp -a /tmp/mx/home/.local/share/icons/Fluent-dark /usr/share/icons/; \
     cp -a /tmp/mx/home/.local/share/fonts/. /usr/local/share/fonts/; \
+    mkdir -p /usr/share/backgrounds/miserable; \
+    cp /tmp/mx/home/.local/share/backgrounds/desinight_by_smn_paike.png /usr/share/backgrounds/miserable/desinight.png; \
+    cp /tmp/mx/home/.local/share/backgrounds/wave.png /usr/share/backgrounds/miserable/wave.png; \
     fc-cache -f >/dev/null 2>&1 || true; \
     rm -rf /tmp/mx /tmp/mx.tar.gz; \
     du -sh /system-init/ui/miserable /usr/share/themes /usr/share/icons/Fluent-dark
@@ -142,6 +145,7 @@ RUN set -eux; \
     cp /ctx/scripts/start-gateway-nginx.sh /system-init/scripts/start-gateway-nginx.sh; \
     cp /ctx/scripts/start-tailscale.sh /system-init/scripts/start-tailscale.sh; \
     cp /ctx/scripts/entrypoint.sh /system-init/scripts/entrypoint.sh; \
+    cp /ctx/scripts/etc-persist.py /system-init/scripts/etc-persist.py; \
     cp /ctx/scripts/apply-miserable-ui.sh /system-init/scripts/apply-miserable-ui.sh; \
     cp /ctx/scripts/ui-guard.py /system-init/scripts/ui-guard.py; \
     cp /ctx/gateway/nginx.conf.template /system-init/gateway/nginx.conf.template; \
@@ -174,7 +178,7 @@ RUN set -eux; \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v7.1.0-light" > /system-init/.image_version; \
+    echo "v7.2.0-light" > /system-init/.image_version; \
     chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py; \
     ln -sfn /system-init/bin/systemctl /usr/bin/systemctl; \
     ln -sfn /system-init/bin/busctl /usr/bin/busctl; \

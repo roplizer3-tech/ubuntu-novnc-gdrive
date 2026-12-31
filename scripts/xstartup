@@ -113,15 +113,18 @@ exec dbus-launch --exit-with-session bash -c '
   # Original Kali XFCE default wallpaper. The Xvfb RandR output is named "screen"
   # (xfdesktop key "monitorscreen"); also cover VNC-0 (KasmVNC era) and generic
   # monitor0 names so the Kali cubes wallpaper always applies.
-  KALI_WALLPAPER="/usr/share/backgrounds/kali-16x9/default"
-  if [ -e "$KALI_WALLPAPER" ]; then
+  WALLPAPER=""
+  for cand in /usr/share/backgrounds/miserable/desinight.png /usr/share/backgrounds/miserable/wave.png /usr/share/backgrounds/kali-16x9/default; do
+    [ -e "$cand" ] && { WALLPAPER="$cand"; break; }
+  done
+  if [ -n "$WALLPAPER" ]; then
     for mon in monitorscreen monitorVNC-0 monitor0; do
       for ws in 0 1 2 3; do
-        xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/last-image" -n -t string -s "$KALI_WALLPAPER" >/dev/null 2>&1 || true
+        xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/last-image" -n -t string -s "$WALLPAPER" >/dev/null 2>&1 || true
         xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true
         xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-show" -n -t bool -s true >/dev/null 2>&1 || true
       done
-      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-path" -n -t string -s "$KALI_WALLPAPER" >/dev/null 2>&1 || true
+      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-path" -n -t string -s "$WALLPAPER" >/dev/null 2>&1 || true
       xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true
       xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-show" -n -t bool -s true >/dev/null 2>&1 || true
     done
