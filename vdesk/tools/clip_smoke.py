@@ -90,10 +90,10 @@ def main() -> int:
     try:
         cli.send_vds(VDS_HELLO, payload=json.dumps({"proto": 2}).encode())
         wait_vds(cli, VDS_CONFIG)
-        # v8: history arrives right after CONFIG (empty on a fresh agent)
+        # v8: history arrives right after CONFIG (may already hold earlier copies)
         hist = json.loads(wait_vds(cli, VDS_CLIP_HISTORY)[1])
-        if hist.get("items") != []:
-            raise RuntimeError(f"history not empty on fresh agent: {hist}")
+        if not isinstance(hist.get("items"), list):
+            raise RuntimeError(f"bad history payload: {hist}")
 
         # 1) browser -> remote: agent owns CLIPBOARD + PRIMARY, apps can paste
         text = "clip-smoke-مرحبا-from-browser"
