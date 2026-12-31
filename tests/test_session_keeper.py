@@ -157,3 +157,21 @@ def test_status_reports_saved_session(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "xfce4-terminal" in out
     assert "mybot.service" in out
+
+
+def test_snapshot_keeps_previous_when_wm_unavailable(tmp_path, monkeypatch):
+    sk = _load()
+    session = tmp_path / "session"
+    session.mkdir()
+    prev = {"version": 1, "saved_at": 1, "windows": [{"cmdline": ["xfce4-terminal"]}], "units": []}
+    (session / "session.json").write_text(json.dumps(prev))
+    fake = tmp_path / "wmctrl_fail"
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(sk, "WMCTRL", str(fake))
+    monkeypatch.setattr(sk, "SESSION_DIR", str(session))
+    monkeypatch.setattr(sk, "SNAPSHOT_PATH", str(session / "session.json"))
+
+    out = sk.snapshot()
+    assert out["windows"] == [{"cmdline": ["xfce4-terminal"]}]
+    assert json.loads((session / "session.json").read_text())["windows"] == [{"cmdline": ["xfce4-terminal"]}]

@@ -208,17 +208,24 @@ def parse_wmctrl(text: str) -> list[dict]:
     return windows
 
 
-def list_windows(display: str | None = None) -> list[dict]:
+def list_windows(display: str | None = None) -> list[dict] | None:
     rc, out = _run([WMCTRL, "-l", "-G", "-p"], timeout=5, env=_env(display))
     if rc != 0:
-        return []
+        return None
     return parse_wmctrl(out)
 
 
-def collect_windows(display: str | None = None) -> list[dict]:
-    """Snapshot the user applications that currently own a window."""
+def collect_windows(display: str | None = None) -> list[dict] | None:
+    """Snapshot the user applications that currently own a window.
+
+    Returns None when the window manager cannot be queried (X shutting down),
+    so callers keep the previous snapshot instead of saving an empty one.
+    """
+    wins = list_windows(display)
+    if wins is None:
+        return None
     entries: dict[int, dict] = {}
-    for win in list_windows(display):
+    for win in wins:
         pid = win.get("pid", 0)
         if pid <= 1 or pid in entries:
             continue
@@ -322,10 +329,14 @@ def write_snapshot(data: dict) -> None:
 
 
 def snapshot(display: str | None = None) -> dict:
+    windows = collect_windows(display)
+    if windows is None:
+        log("snapshot: window manager unavailable; keeping previous snapshot")
+        return load_snapshot() or {}
     data = {
         "version": 1,
         "saved_at": time.time(),
-        "windows": collect_windows(display),
+        "windows": windows,
         "units": collect_units(),
     }
     write_snapshot(data)
@@ -395,7 +406,8 @@ def apply_geometry(pid: int, entry: dict, timeout: float = 12.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
         family = {pid} | _descendants(pid)
-        for win in list_windows():
+        wins = list_windows() or []
+        for win in wins:
             if win.get("pid") not in family:
                 continue
             wid = win["id"]
@@ -559,10 +571,6 @@ def run_daemon() -> int:
             if stopping:
                 break
             time.sleep(0.1)
-    try:
-        snapshot()
-    except Exception:
-        pass
     try:
         os.unlink(PIDFILE)
     except OSError:
