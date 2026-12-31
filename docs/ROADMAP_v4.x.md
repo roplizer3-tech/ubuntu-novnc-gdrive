@@ -3,6 +3,13 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v7.3.0-light — Live session restore (open apps, browser tabs, running services) (delivered)
+
+- **`session-keeper.py`** runs inside the XFCE session: every 5 s (and on shutdown from the entrypoint) it snapshots the windows open on `:1` (`wmctrl -l -G -p`) with command line, working directory, geometry/workspace and safe env, plus the active systemd units, to `/persist/session/session.json`.
+- **Restore on boot:** `xstartup` starts `--restore`; it waits for xfwm4, starts units that were running but not enabled (enabled units already start via entrypoint), relaunches each app with its saved geometry/workspace (`wmctrl -e/-t`), strips stale `--sm-client-id`, gives terminals their old `--working-directory`, and relaunches Chromium with `--restore-last-session` so tabs reopen from the persisted profile.
+- **Race safety:** the daemon waits for the restore pass to finish before its first snapshot and never overwrites the saved session when X/WM is unavailable (shutdown); restore flag/pid/log are reset per boot.
+- **CI:** opens `xfce4-terminal`, snapshots, `docker restart`, asserts the terminal is running again (`SESSION_RESTORE_OK`); 9 new pytest cases (30 total in `tests/`).
+
 ## 0. v7.2.0-light — Full-disk persistence on the /persist volume (delivered)
 
 - **Whole-tree persistence:** `/usr`, `/var`, `/tmp`, `/root`, `/home`, `/opt`, `/srv`, `/boot`, `/mnt`, `/media` are symlinks onto `/persist`, so packages, logs, caches, web roots, temp files and user data behave like a distro installed on a real disk. Legacy volumes (per-directory symlinks under `/var/lib`) are migrated non-destructively on first boot.
