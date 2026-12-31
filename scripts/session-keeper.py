@@ -288,7 +288,25 @@ def unit_is_active(unit: str, user_mode: bool) -> bool:
 
 def start_unit(unit: str, user_mode: bool) -> None:
     cmd = [SYSTEMCTL] + (["--user"] if user_mode else []) + ["start", unit]
-    _run(cmd, timeout=30)
+    try:
+        subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def unit_is_enabled(unit: str, user_mode: bool) -> bool:
+    shim = _load_shim()
+    if shim is not None:
+        try:
+            return bool(shim.is_unit_enabled(unit, user_mode=user_mode, home="/root"))
+        except Exception:
+            return False
+    cmd = [SYSTEMCTL] + (["--user"] if user_mode else []) + ["is-enabled", unit]
+    rc, out = _run(cmd, timeout=5)
+    return rc == 0 and "enabled" in out
 
 
 # ---------------------------------------------------------------------------
@@ -416,11 +434,14 @@ def _restore(display: str | None = None) -> int:
         return 1
     log("restore: window manager ready")
 
-    # 1) restart services that were running but not enabled
+    # 1) restart services that were running but not enabled (enabled units
+    #    are started by the entrypoint on every boot).
     for item in data.get("units", []):
         unit = item.get("unit")
         user_mode = bool(item.get("user"))
         if not unit:
+            continue
+        if unit_is_enabled(unit, user_mode):
             continue
         if not unit_is_active(unit, user_mode):
             log(f"restore: starting unit {unit} (user={user_mode})")
