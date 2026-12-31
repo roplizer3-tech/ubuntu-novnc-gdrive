@@ -56,7 +56,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v7.0.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v7.1.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -72,6 +72,10 @@ jobs:
             test -d /usr/share/icons/Fluent-dark
             grep -q "Lavanda-Dark-Compact-Tokyonight" /root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
             pgrep -x picom
+            test -x /system-init/bin/tailscaled
+            test -x /system-init/bin/tailscale
+            /system-init/bin/tailscale version | head -1
+            systemctl is-active tailscale.service | grep -q active
             echo LIGHT_SMOKE_OK
           '
           docker exec ci-light bash -c 'grep -q "^BACKUP_ENABLED=.false.$" /run/secrets/telegram.env'

@@ -160,12 +160,21 @@ RUN set -eux; \
     ln -sfn /system-init/bin/systemctl3-core.py /usr/bin/systemctl3.py; \
     ln -sfn /system-init/bin/systemd-tmpfiles /usr/bin/systemd-tmpfiles; \
     ln -sfn /system-init/bin/systemd-sysusers /usr/bin/systemd-sysusers; \
+    TS_TARBALL="$(curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors 'https://pkgs.tailscale.com/stable/?mode=json' | jq -r '.Tarballs.amd64')"; \
+    curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://pkgs.tailscale.com/stable/${TS_TARBALL}" -o /tmp/tailscale.tgz; \
+    tar -xzf /tmp/tailscale.tgz -C /tmp; \
+    cp /tmp/tailscale_*_amd64/tailscale /system-init/bin/tailscale; \
+    cp /tmp/tailscale_*_amd64/tailscaled /system-init/bin/tailscaled; \
+    chmod +x /system-init/bin/tailscale /system-init/bin/tailscaled; \
+    ln -sfn /system-init/bin/tailscale /usr/bin/tailscale; \
+    ln -sfn /system-init/bin/tailscaled /usr/sbin/tailscaled; \
+    rm -rf /tmp/tailscale.tgz /tmp/tailscale_*_amd64; \
     rm -f /etc/xdg/autostart/xfce4-screensaver.desktop; \
     rm -rf /etc/systemd/system/multi-user.target.wants /etc/systemd/system/graphical.target.wants \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v7.0.0-light" > /system-init/.image_version; \
+    echo "v7.1.0-light" > /system-init/.image_version; \
     chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py; \
     ln -sfn /system-init/bin/systemctl /usr/bin/systemctl; \
     ln -sfn /system-init/bin/busctl /usr/bin/busctl; \
