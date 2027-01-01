@@ -660,7 +660,7 @@ static int submit_picture(agent_t *a, int type, bool *out_key, const uint8_t **o
 static void broadcast_video(agent_t *a, bool is_key, const uint8_t *data, size_t len);
 static void send_cursor(agent_t *a, bool include_image, bool query_pointer);
 static void send_config(client_t *c);
-static void enc_set_quality(agent_t *a, int crf, int maxrate);
+static void enc_set_quality(agent_t *a, int crf, int maxrate, int fps);
 
 /* ---------------- WebSocket helpers ---------------- */
 
@@ -1640,7 +1640,8 @@ static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
         if (c->ready && len >= 1) {
             int crf = body[0];
             int maxrate = (len >= 2 && body[1] > 0) ? (int)body[1] * 1000 : g_agent.cfg.maxrate;
-            enc_set_quality(&g_agent, crf, maxrate);
+            int fps = (len >= 3) ? (int)body[2] : g_agent.cfg.fps;
+            enc_set_quality(&g_agent, crf, maxrate, fps);
         }
         break;
     case VDS_PING:
@@ -2781,10 +2782,12 @@ static bool enc_init(agent_t *a)
 }
 
 /* Reconfigure CRF / maxrate at runtime (VDS_SET_QUALITY) without reopening the encoder. */
-static void enc_set_quality(agent_t *a, int crf, int maxrate)
+/* Runtime quality control (VDS_SET_QUALITY, VDS3 C2).
+ * crf + maxrate go through x264_encoder_reconfig; the fps target paces the
+ * capture/encode loop (the encoder itself keeps its VUI timing, frames carry
+ * explicit timestamps in WebCodecs). */
+static void enc_set_quality(agent_t *a, int crf, int maxrate, int fps)
 {
-    if (!a->enc)
-        return;
     if (crf < 10)
         crf = 10;
     if (crf > 45)
@@ -2793,6 +2796,16 @@ static void enc_set_quality(agent_t *a, int crf, int maxrate)
         maxrate = 300;
     if (maxrate > 12000)
         maxrate = 12000;
+    if (fps < 10)
+        fps = 10;
+    if (fps > 60)
+        fps = 60;
+    if (fps != a->cfg.fps) {
+        a->cfg.fps = fps;
+        logmsg("fps target changed: %d", fps);
+    }
+    if (!a->enc)
+        return;
     if (crf == a->cfg.crf && maxrate == a->cfg.maxrate)
         return;
     a->param.rc.f_rf_constant = (float)crf;
@@ -2802,7 +2815,7 @@ static void enc_set_quality(agent_t *a, int crf, int maxrate)
     if (x264_encoder_reconfig(a->enc, &a->param) == 0) {
         a->cfg.crf = crf;
         a->cfg.maxrate = maxrate;
-        logmsg("quality changed: crf=%d maxrate=%dkbps", crf, maxrate);
+        logmsg("quality changed: crf=%d maxrate=%dkbps fps=%d", crf, maxrate, a->cfg.fps);
     } else {
         logmsg("quality reconfig failed (crf=%d maxrate=%d)", crf, maxrate);
     }
@@ -3251,9 +3264,9 @@ static void send_stats(agent_t *a, int64_t now)
     char json[256];
     int n = snprintf(json, sizeof json,
                      "{\"fps\":%.1f,\"kbps\":%.0f,\"enc\":%.1f,\"q\":%zu,\"clients\":%d,\"mode\":\"%s\","
-                     "\"ack\":%u,\"seq\":%u,\"resumes\":%u}",
+                     "\"ack\":%u,\"seq\":%u,\"resumes\":%u,\"tfps\":%d,\"crf\":%d,\"mbps\":%d}",
                      fps, kbps, enc, maxq / 1024, nclients, a->video_mode ? "video" : "patch",
-                     ack_lag, a->stream_seq, a->resumes);
+                     ack_lag, a->stream_seq, a->resumes, a->cfg.fps, a->cfg.crf, a->cfg.maxrate / 1000);
     if (n < 0)
         return;
     for (int i = 0; i < MAX_CLIENTS; i++) {

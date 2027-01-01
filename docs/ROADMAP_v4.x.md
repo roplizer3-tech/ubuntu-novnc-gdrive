@@ -3,6 +3,14 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v10.2.0-light — VDS3 C2: GCC-like congestion control, adaptive FPS, NACK recovery (delivered)
+
+- **GCC-like controller (client, Auto mode):** samples RTT (10 s windowed minimum + gradient), decoder queue depth, flow level and the agent's ack lag every 500 ms; multiplicative decrease on overuse, additive increase after two clean samples; target bitrate clamped to 1–8 Mbps with hysteresis on fps changes. The target maps to CRF (22–38) and an fps target (15/20/24/30/60, capped at 15–20 when RTT > 120–180 ms).
+- **Runtime fps target on the agent:** `SET_QUALITY [crf][maxrate_mbps][fps]` now also paces the capture/encode loop (10–60 fps) besides reconfiguring x264 CRF/VBV; `STATS` reports `tfps`, `crf`, `mbps` and the client dashboard shows a **Target** cell (e.g. `Auto · 7 Mbps · 60 fps`) and an **Ack lag** cell.
+- **Manual presets** carry fps too (High 60, Balanced 30, Low 15) and skip the controller.
+- **NACK recovery:** a NACK for a cached keyframe is answered with that exact IDR; unknown/lost deltas still resync from the cached IDR (or force a fresh one).
+- **Tests/CI:** `vds3_smoke.py` now verifies `SET_QUALITY` reaches `/healthz` (crf/fps), the new STATS fields and NACK→IDR resend; the Chromium test checks the dashboard target cell and the agent log shows the controller adapting live (`fps target changed`, `quality changed`).
+
 ## 0. v10.1.0-light — VDS3 C1: 16-byte framing, channels, ACK/NACK, keyframe cache, session resume (delivered)
 
 - **VDS3 framing (negotiated):** `[u8 ver=3][u8 type][u8 flags][u8 channel][u32 seq][u32 ts_ms][u32 len]`; the client picks VDS3 when WELCOME advertises `proto: 3` and sends HELLO in the legacy frame, the agent switches the connection right after reading it. Legacy VDS1/VDS2 clients keep working unchanged (HELLO proto 1/2).

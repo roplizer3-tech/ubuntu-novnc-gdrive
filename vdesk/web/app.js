@@ -146,6 +146,8 @@
     dashSrvFps: $('dashSrvFps'),
     dashEnc: $('dashEnc'),
     dashQueue: $('dashQueue'),
+    dashTarget: $('dashTarget'),
+    dashAck: $('dashAck'),
     dashTransport: $('dashTransport'),
     btnReconnect: $('btnReconnect'),
     infoRes: $('infoRes'),
@@ -240,6 +242,8 @@
     firstFrame: false,
 
     qualityMode: 'auto',
+    targetFps: 30,
+    cc: { minRtt: 0, samples: [], mbps: 6, fps: 30, lastAdjust: 0, lastFpsChange: 0, goodStreak: 0, badStreak: 0 },
     suppressKeyUp: new Set(),
 
     /* clipboard: direct sync + history (agent-side ring buffer) */
@@ -1215,6 +1219,7 @@
       if (els.dashSrvFps) els.dashSrvFps.textContent = (s.fps != null ? Math.round(s.fps) : '–') + ' fps';
       if (els.dashEnc) els.dashEnc.textContent = (s.enc != null ? Number(s.enc).toFixed(1) : '–') + ' ms';
       if (els.dashQueue) els.dashQueue.textContent = (s.q != null ? s.q : '–') + ' KB';
+      if (els.dashAck) els.dashAck.textContent = s.ack != null ? s.ack + ' fr' : '–';
     } catch (e) { /* ignore */ }
   }
 
@@ -2118,15 +2123,116 @@
   }
 
   const QUALITY_PRESETS = {
-    auto: { crf: 22, mbps: 6 },
-    high: { crf: 20, mbps: 8 },
-    balanced: { crf: 26, mbps: 3 },
-    low: { crf: 34, mbps: 1 },
+    auto: { crf: 22, mbps: 6, fps: 30 },
+    high: { crf: 20, mbps: 8, fps: 60 },
+    balanced: { crf: 26, mbps: 3, fps: 30 },
+    low: { crf: 34, mbps: 1, fps: 15 },
   };
+
+  /* ---------------- congestion control (GCC-like, VDS3 C2) ----------------
+   * Samples RTT (windowed min + gradient), decoder queue, client flow level
+   * and the agent-reported ack lag every 500 ms:
+   *   overuse  -> multiplicative decrease of the target bitrate
+   *   underuse -> additive increase after clean samples
+   * The target maps to CRF + an fps target; SET_QUALITY [crf][mbps][fps]
+   * reconfigures x264 and the capture pacing on the agent. */
+  const CC_MIN_MBPS = 1;
+  const CC_MAX_MBPS = 8;
+  const CC_SAMPLE_MS = 500;
+
+  function ccCrfFor(mbps) {
+    const crf = Math.round(34 - 3 * Math.log2(Math.max(1, mbps)));
+    return Math.max(22, Math.min(38, crf));
+  }
+
+  function ccFpsFor(mbps, rtt) {
+    let fps;
+    if (mbps < 1.5) fps = 15;
+    else if (mbps < 2.5) fps = 20;
+    else if (mbps < 4) fps = 24;
+    else if (mbps < 6) fps = 30;
+    else fps = 60;
+    if (rtt > 180) fps = Math.min(fps, 15);
+    else if (rtt > 120) fps = Math.min(fps, 20);
+    return fps;
+  }
+
+  function updateTargetCell() {
+    if (!els.dashTarget) return;
+    const mbps = state.maxrateMbps || 0;
+    const fps = state.targetFps || 0;
+    els.dashTarget.textContent = (state.qualityMode === 'auto' ? t('Auto') + ' · ' : '') + mbps + ' Mbps · ' + fps + ' fps';
+  }
+
+  function resetCongestion() {
+    const preset = QUALITY_PRESETS[state.qualityMode] || QUALITY_PRESETS.auto;
+    state.cc = {
+      minRtt: 0,
+      samples: [],
+      mbps: Math.min(CC_MAX_MBPS, Math.max(CC_MIN_MBPS, preset.mbps)),
+      fps: preset.fps,
+      lastAdjust: 0,
+      lastFpsChange: 0,
+      goodStreak: 0,
+      badStreak: 0,
+    };
+    if (state.qualityMode === 'auto') {
+      state.crf = 22;
+      state.maxrateMbps = Math.round(state.cc.mbps);
+      state.targetFps = state.cc.fps;
+    }
+    updateTargetCell();
+  }
+
+  function congestionTick() {
+    if (!state.ready || !state.wsOpen || state.paused) return;
+    if (state.qualityMode !== 'auto') return;
+    const now = performance.now();
+    const cc = state.cc;
+    const rtt = state.rtt || 0;
+    const q = state.decoder ? state.decoder.decodeQueueSize : 0;
+    const ack = state.serverStats && state.serverStats.ack != null ? state.serverStats.ack : 0;
+    if (rtt > 0) {
+      cc.samples.push({ t: now, rtt: rtt });
+      while (cc.samples.length && now - cc.samples[0].t > 10000) cc.samples.shift();
+      cc.minRtt = cc.samples.reduce((m, s) => Math.min(m, s.rtt), rtt);
+    }
+    if (now - cc.lastAdjust < 1000) return;
+    const overuse = (rtt > 0 && cc.minRtt > 0 && rtt - cc.minRtt > 40) || q >= 4 || state.flowLevel > 0 || ack > 12;
+    const clean = q === 0 && state.flowLevel === 0 && ack <= 4 &&
+      (rtt === 0 || cc.minRtt === 0 || rtt - cc.minRtt < 15);
+    if (overuse) {
+      cc.badStreak++;
+      cc.goodStreak = 0;
+      cc.mbps = Math.max(CC_MIN_MBPS, cc.mbps * 0.85);
+    } else if (clean) {
+      cc.goodStreak++;
+      cc.badStreak = 0;
+      if (cc.goodStreak >= 2) {
+        cc.mbps = Math.min(CC_MAX_MBPS, cc.mbps * 1.1 + 0.1);
+        cc.goodStreak = 0;
+      }
+    }
+    cc.lastAdjust = now;
+    const mbpsInt = Math.max(CC_MIN_MBPS, Math.min(CC_MAX_MBPS, Math.round(cc.mbps)));
+    const crf = ccCrfFor(cc.mbps);
+    let fps = ccFpsFor(cc.mbps, rtt);
+    if (fps !== cc.fps && now - cc.lastFpsChange < 1500) fps = cc.fps;
+    if (fps !== cc.fps) cc.lastFpsChange = now;
+    cc.fps = fps;
+    if (crf !== state.crf || mbpsInt !== state.maxrateMbps || fps !== state.targetFps) {
+      state.crf = crf;
+      state.maxrateMbps = mbpsInt;
+      state.targetFps = fps;
+      sendQuality();
+      updateTargetCell();
+    }
+  }
 
   function sendQuality() {
     if (!state.ready) return;
-    sendVds(VDS.SET_QUALITY, 0, 0, new Uint8Array([state.crf, state.maxrateMbps]));
+    const fps = state.targetFps || 30;
+    sendVds(VDS.SET_QUALITY, 0, 0, new Uint8Array([state.crf, state.maxrateMbps, fps]));
   }
 
   function setQualityMode(mode) {
@@ -2135,12 +2241,15 @@
     const preset = QUALITY_PRESETS[mode];
     state.crf = preset.crf;
     state.maxrateMbps = preset.mbps;
+    state.targetFps = preset.fps;
+    if (mode === 'auto') resetCongestion();
     try { localStorage.setItem('vdesk.quality', mode); } catch (e) { /* ignore */ }
     if (els.qualityGroup) {
       els.qualityGroup.querySelectorAll('button').forEach((b) => {
         b.classList.toggle('active', b.dataset.quality === mode);
       });
     }
+    updateTargetCell();
     sendQuality();
   }
 
@@ -2637,6 +2746,7 @@
     renderApps();
     renderSystemInfo();
     renderBackups();
+    updateTargetCell();
     renderWizard();
     if (state.palette.open) renderPalette();
     if (state.fatal) setStatus('err', 'Unavailable');
@@ -3137,6 +3247,14 @@
       qualityMode: state.qualityMode,
       crf: state.crf,
       maxrateMbps: state.maxrateMbps,
+      targetFps: state.targetFps,
+      cc: {
+        minRtt: Math.round(state.cc.minRtt || 0),
+        mbps: Number((state.cc.mbps || 0).toFixed(2)),
+        fps: state.cc.fps,
+        badStreak: state.cc.badStreak,
+        goodStreak: state.cc.goodStreak,
+      },
     };
     const text = JSON.stringify(info, null, 2);
     writeLocalClipboard(text).then(() => toast(t('Diagnostics copied to your clipboard'), 'ok'));
@@ -3475,6 +3593,8 @@
     const preset = QUALITY_PRESETS[state.qualityMode];
     state.crf = preset.crf;
     state.maxrateMbps = preset.mbps;
+    state.targetFps = preset.fps;
+    resetCongestion();
     if (els.qualityGroup) {
       els.qualityGroup.querySelectorAll('button').forEach((b) => {
         b.classList.toggle('active', b.dataset.quality === state.qualityMode);
@@ -3505,28 +3625,8 @@
       if (state.panelTab === 'settings') drawGraph();
     });
 
-    // Adaptive quality: nudge CRF / max bitrate towards the measured link
-    // (only in Auto mode; manual presets stay where the user put them).
-    setInterval(() => {
-      if (!state.ready || !state.wsOpen || state.paused) return;
-      if (state.qualityMode !== 'auto') return;
-      const q = state.decoder ? state.decoder.decodeQueueSize : 0;
-      const rtt = state.rtt || 0;
-      let crf = state.crf;
-      let mbps = state.maxrateMbps;
-      if (rtt > 150 || q > 4 || state.flowLevel > 0) {
-        crf = Math.min(40, crf + 4);
-        mbps = Math.max(1, mbps - 1);
-      } else if (rtt > 0 && rtt < 60 && q === 0) {
-        crf = Math.max(18, crf - 2);
-        mbps = Math.min(6, mbps + 1);
-      }
-      if (crf !== state.crf || mbps !== state.maxrateMbps) {
-        state.crf = crf;
-        state.maxrateMbps = mbps;
-        sendQuality();
-      }
-    }, 2000);
+    // Congestion control (Auto mode only; manual presets stay put).
+    setInterval(congestionTick, CC_SAMPLE_MS);
 
     setInterval(() => {
       const now = performance.now();

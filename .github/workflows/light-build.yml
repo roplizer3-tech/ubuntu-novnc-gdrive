@@ -64,7 +64,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v10.1.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v10.2.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -101,7 +101,7 @@ jobs:
             systemctl is-active etc-persist.service | grep -q active
             # v10: distro CLI, Arabic/RTL assets, setup wizard, launcher
             test -x /usr/local/bin/vdesk
-            vdesk version | grep -q "v10.1.0"
+            vdesk version | grep -q "v10.2.0"
             vdesk info | grep -q "vdesk OS"
             vdesk apps | grep -qi "chromium\|terminal\|thunar"
             vdesk sandbox | grep -q "sandbox-mode"
@@ -323,6 +323,7 @@ jobs:
             grep -q "VDS.STATS" /system-init/vdesk/web/app.js
             grep -q "VDSK_I18N" /system-init/vdesk/web/app.js
             grep -q "VDS3_VERSION" /system-init/vdesk/web/app.js
+            grep -q "congestionTick" /system-init/vdesk/web/app.js
             grep -q "tab-apps" /system-init/vdesk/web/index.html
             grep -q "العربية" /system-init/vdesk/web/i18n.js
             echo UI_CLIPBOARD_OK

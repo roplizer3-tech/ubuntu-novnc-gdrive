@@ -123,6 +123,8 @@
     'Encode': 'الترميز',
     'Send queue': 'طابور الإرسال',
     'Transport': 'النقل',
+    'Target': 'الهدف',
+    'Ack lag': 'تأخر الإقرار',
     'Reconnect now': 'إعادة الاتصال الآن',
     'Resolution': 'الدقة',
     'Codec': 'الترميز',

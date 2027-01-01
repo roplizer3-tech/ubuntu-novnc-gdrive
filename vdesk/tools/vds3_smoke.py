@@ -28,7 +28,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ws_smoke import SmokeError, WsClient  # noqa: E402
+from ws_smoke import SmokeError, WsClient, http_get_json  # noqa: E402
 
 VDS_SESSION = 0x09
 VDS_CONFIG = 0x02
@@ -179,10 +179,10 @@ def main() -> int:
     while time.time() < end and stats is None:
         mtype, _f, _ch, _s, body = a.wait({VDS_STATS}, timeout=max(0.2, end - time.time()))
         data = json.loads(body.decode("utf-8"))
-        if {"ack", "seq", "resumes"} <= set(data):
+        if {"ack", "seq", "resumes", "tfps", "crf", "mbps"} <= set(data):
             stats = data
     if stats is None:
-        raise SmokeError("STATS missing ack/seq/resumes fields")
+        raise SmokeError("STATS missing ack/seq/resumes/tfps/crf/mbps fields")
     if stats["seq"] < idr_seq:
         raise SmokeError(f"STATS seq {stats['seq']} < idr_seq {idr_seq}")
 
@@ -191,6 +191,15 @@ def main() -> int:
     mtype, _f, ch, _s, body = a.wait({VDS_PONG}, timeout=3.0)
     if body != b"abcdefgh":
         raise SmokeError("VDS3 PING/PONG echo failed")
+
+    # ---- runtime quality control: crf + maxrate + fps target ----
+    a.send_v3(0x13, payload=bytes([30, 2, 24]))  # SET_QUALITY crf=30 2Mbps 24fps
+    time.sleep(0.35)
+    health = http_get_json(args.host, args.port, "/healthz")
+    if health.get("fps") != 24 or health.get("crf") != 30:
+        raise SmokeError(f"SET_QUALITY not applied: fps={health.get('fps')} crf={health.get('crf')}")
+    a.send_v3(0x13, payload=bytes([22, 6, 60]))
+    time.sleep(0.2)
 
     # ---- client B: cached keyframe (no encoder wait, static screen) ----
     b = V3Client(args.host, args.port)
@@ -250,8 +259,23 @@ def main() -> int:
     if a2.last_seq < missed_upto:
         raise SmokeError(f"replay stopped at {a2.last_seq}, missed frames up to {missed_upto}")
 
-    # ---- NACK is accepted, connection stays healthy ----
-    a2.send_v3(VDS_NACK, payload=struct.pack(">I", last_seen + 1))
+    # ---- NACK of a lost keyframe is answered with that IDR ----
+    a2.send_v3(VDS_NACK, payload=struct.pack(">I", idr_seq))
+    got_idr = False
+    end = time.time() + 2.5
+    while time.time() < end and not got_idr:
+        a2.ws.sock.settimeout(max(0.05, end - time.time()))
+        try:
+            mtype, flags, ch, seq, body = a2.recv_v3()
+        except socket.timeout:
+            break
+        if mtype == VDS_VIDEO and (flags & 1) and seq == idr_seq:
+            got_idr = True
+    if not got_idr:
+        raise SmokeError(f"NACK {idr_seq} did not resend the cached IDR")
+
+    # ---- unknown NACK + PING keeps the connection healthy ----
+    a2.send_v3(VDS_NACK, payload=struct.pack(">I", last_seen + 999))
     time.sleep(0.1)
     a2.send_v3(VDS_PING, payload=b"12345678")
     mtype, _f, _ch, _s, body = a2.wait({VDS_PONG}, timeout=3.0)
@@ -266,7 +290,8 @@ def main() -> int:
         "session": {"proto": sess["proto"], "idr": sess["idr"], "resumed": sess2["resumed"]},
         "keyframe_cache": {"idr_seq": idr_seq, "cached": True},
         "resume": {"last_seen": last_seen, "replayed": len(replayed), "upto": missed_upto},
-        "stats": {"ack": stats["ack"], "seq": stats["seq"]},
+        "stats": {"ack": stats["ack"], "seq": stats["seq"], "tfps": stats["tfps"], "crf": stats["crf"]},
+        "quality": {"crf": health["crf"], "fps": health["fps"]},
     }))
     return 0
 
