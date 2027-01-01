@@ -126,8 +126,12 @@ jobs:
             echo "$out" | grep -q "vdesk-backup.service"
             systemctl is-active vdesk-backup.timer | grep -q active
             systemctl status vdesk-backup.timer | grep -q "active (waiting)"
-            journalctl -u vdesk.service -n 50 --no-pager | grep -q "vdesk-agent"
-            journalctl -u vdesk.service --since "-10min" -n 50 | grep -q "vdesk-agent"
+            printf "\n=== Starting ci-journal.service at 2027-01-01 00:00:00 ===\nhello-journal\n" > /var/log/systemd-user/ci_2djournal_2eservice.log
+            journalctl -u ci-journal.service -n 5 --no-pager | grep -q "hello-journal"
+            journalctl -u ci-journal.service --since "2020-01-01" --no-pager | grep -q "hello-journal"
+            test "$(journalctl -u ci-journal.service --since "2030-01-01" --no-pager | wc -l)" -eq 0
+            ! journalctl -u ci-journal.service -o cat --no-pager | grep -q "=== Starting"
+            rm -f /var/log/systemd-user/ci_2djournal_2eservice.log
             printf "[Unit]\nDescription=CI tick\n[Service]\nType=oneshot\nExecStart=/usr/bin/touch /tmp/ci-timer-ran\n" > /etc/systemd/system/ci-tick.service
             printf "[Unit]\nDescription=CI tick timer\n[Timer]\nOnActiveSec=1\n[Install]\nWantedBy=multi-user.target\n" > /etc/systemd/system/ci-tick.timer
             systemctl enable ci-tick.timer >/dev/null
