@@ -3,6 +3,15 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v10.1.0-light — VDS3 C1: 16-byte framing, channels, ACK/NACK, keyframe cache, session resume (delivered)
+
+- **VDS3 framing (negotiated):** `[u8 ver=3][u8 type][u8 flags][u8 channel][u32 seq][u32 ts_ms][u32 len]`; the client picks VDS3 when WELCOME advertises `proto: 3` and sends HELLO in the legacy frame, the agent switches the connection right after reading it. Legacy VDS1/VDS2 clients keep working unchanged (HELLO proto 1/2).
+- **Channels:** 0 control, 1 video (VIDEO/PATCH), 2 input, 3 clipboard — asserted by both smoke tests.
+- **Keyframe cache:** the agent keeps the last IDR (up to 4 MiB) and a 6 MiB ring of recent VIDEO/PATCH frames with a shared stream seq. A new VDS3 client gets the cached IDR + GOP replayed immediately (`SESSION {"idr":true}`) with no encoder wait and no keyframe request; the client skips `KEYFRAME_REQ` when the cache is offered.
+- **Session resume:** on disconnect the browser keeps its WebCodecs decoder alive and reconnects with `HELLO {"resume":{"session","seq"}}`. If the agent still has every frame after `seq` (contiguous, <= 2 MiB / 180 frames) it answers `SESSION {"resumed":true}`, skips the keyframe and replays exactly the missed frames; the decoder continues without a flicker. Otherwise it falls back to CONFIG + fresh IDR transparently. Agent restarts (new session id) also fall back cleanly.
+- **ACK/NACK:** the client ACKs the highest VIDEO/PATCH seq every 250 ms (`0x1E ACK`) and NACKs the first missing seq (`0x1F NACK`); the agent tracks ack lag (reported in `STATS` as `ack`, `seq`, `resumes`) and answers a NACK by replaying the cached patch, resending an IDR, or resending the cached IDR / forcing a fresh one for lost delta frames.
+- **Tests/CI:** new `vdesk/tools/vds3_smoke.py` (framing, channels, cached IDR for a second client, ACK in STATS, abrupt-disconnect resume with contiguous replay, NACK + PING) runs in both workflows; Chromium test drops the WebSocket under the page and verifies the agent logs `proto 3, vds3, resumed` and frames keep rendering; `ws_smoke`/`clip_smoke` still pass for legacy clients.
+
 ## 0. v10.0.0-light — Arabic RTL interface, first-run setup wizard, app launcher, `vdesk` CLI, home backups (delivered)
 
 - **Arabic + RTL (i18n):** new `vdesk/web/i18n.js` with an English→Arabic dictionary (~180 strings); `t()` wraps every dynamic message in `app.js`, `data-i18n*` attributes cover the static HTML, `<html lang/dir>` flips the whole layout (panel docks left, paths/stats stay LTR, mobile bottom-sheet mirrored). Language picker in Settings and in the wizard, persisted in `localStorage`; switching re-renders files, clipboard history, apps, dashboard, backups and palette instantly.

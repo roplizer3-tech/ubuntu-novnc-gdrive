@@ -106,6 +106,7 @@ enum {
     VDS_CURSOR = 0x06,
     VDS_PATCH = 0x07,
     VDS_STATS = 0x08,
+    VDS_SESSION = 0x09,
     VDS_CLIPBOARD = 0x15,
     VDS_CLIP_HISTORY = 0x1B,
 
@@ -119,9 +120,27 @@ enum {
     VDS_FLOW = 0x18,
     VDS_CLIP_PICK = 0x1C,
     VDS_CLIP_CLEAR = 0x1D,
+    VDS_ACK = 0x1E,
+    VDS_NACK = 0x1F,
 };
 
 #define VDS_HDR_SIZE 12
+/* VDS3 frame header (16 bytes, big-endian):
+ *   [u8 ver=3][u8 type][u8 flags][u8 channel][u32 seq][u32 ts_ms][u32 len]
+ * Channels: 0 control, 1 video (VIDEO/PATCH), 2 input, 3 clipboard. */
+#define VDS3_HDR_SIZE 16
+#define VDS3_VERSION 3
+
+/* Stream cache: recent VIDEO/PATCH frames (shared seq space) so a new client
+ * gets the cached IDR + GOP immediately and a reconnecting client can resume
+ * without a new keyframe. */
+#define FRAME_RING_MAX 300
+#define FRAME_RING_BYTES (8 * 1024 * 1024)
+#define FRAME_MAX_CACHE (2 * 1024 * 1024)
+#define IDR_CACHE_MAX (6 * 1024 * 1024)
+#define REPLAY_MAX_BYTES (2 * 1024 * 1024)
+#define REPLAY_MAX_FRAMES 240
+#define REPLAY_GRACE_MS 1500
 #define VDS_FLAG_KEY 0x01
 #define VDS_CURSOR_HAS_IMAGE 0x01
 #define VDS_PATCH_LZ4 0x01
@@ -456,6 +475,13 @@ typedef struct client {
     int64_t created_ms;
     int64_t closing_since;
     char ip[48];
+    /* VDS3 */
+    bool vds3;
+    bool resumed;          /* this connection continued a live decoder */
+    uint32_t tx_seq;       /* per-client control sequence */
+    uint32_t last_ack;     /* highest VIDEO/PATCH seq acknowledged by the client */
+    int64_t last_ack_ms;
+    int64_t replay_until;  /* grace window after a cache/replay burst */
 } client_t;
 
 static client_t g_clients[MAX_CLIENTS];
@@ -469,6 +495,15 @@ typedef struct {
     int64_t ts;
     uint8_t src; /* 0 = desktop app, 1 = browser */
 } clip_item_t;
+
+typedef struct {
+    uint32_t seq;
+    uint8_t type;
+    uint8_t flags;
+    uint32_t len;
+    uint8_t *data;
+    int64_t ts;
+} frame_entry_t;
 
 typedef struct {
     config_t cfg;
@@ -600,6 +635,18 @@ typedef struct {
     uint64_t stat_patches;
     uint64_t stat_patch_bytes;
     double stat_patch_s;
+
+    /* VDS3 stream cache: ring of recent VIDEO/PATCH frames + last IDR */
+    frame_entry_t ring[FRAME_RING_MAX];
+    int ring_head;       /* index of the oldest entry */
+    int ring_count;
+    size_t ring_bytes;
+    uint32_t stream_seq; /* shared sequence for VIDEO + PATCH (VDS3) */
+    uint8_t *idr_data;
+    uint32_t idr_len;
+    uint32_t idr_seq;
+    int64_t idr_ms;
+    uint32_t resumes;
 } agent_t;
 
 static agent_t g_agent;
@@ -642,11 +689,28 @@ static void ws_send_raw(client_t *c, uint8_t opcode, const void *payload, size_t
         buf_append(&c->out, payload, plen);
 }
 
-static void ws_send_vds(client_t *c, uint8_t type, uint8_t flags, uint32_t seq, const void *payload, size_t plen)
+static uint8_t vds_channel(uint8_t type)
 {
-    if (c->state != C_WS)
-        return;
-    size_t total = VDS_HDR_SIZE + plen;
+    switch (type) {
+    case VDS_VIDEO:
+    case VDS_PATCH:
+        return 1;
+    case VDS_INPUT:
+        return 2;
+    case VDS_CLIPBOARD:
+    case VDS_CLIPBOARD_SET:
+    case VDS_CLIPBOARD_GET:
+    case VDS_CLIP_HISTORY:
+    case VDS_CLIP_PICK:
+    case VDS_CLIP_CLEAR:
+        return 3;
+    default:
+        return 0;
+    }
+}
+
+static void ws_frame_header(buf_t *out, size_t total)
+{
     uint8_t hdr[10];
     size_t hlen = 2;
     hdr[0] = 0x82; /* FIN + binary */
@@ -663,6 +727,29 @@ static void ws_send_vds(client_t *c, uint8_t type, uint8_t flags, uint32_t seq, 
             hdr[2 + i] = (uint8_t)((uint64_t)total >> (56 - 8 * i));
         hlen = 10;
     }
+    buf_append(out, hdr, hlen);
+}
+
+static void ws_send_vds_seq(client_t *c, uint8_t type, uint8_t flags, uint32_t seq, const void *payload, size_t plen)
+{
+    if (c->state != C_WS)
+        return;
+    if (c->vds3) {
+        ws_frame_header(&c->out, VDS3_HDR_SIZE + plen);
+        uint8_t vh[VDS3_HDR_SIZE];
+        vh[0] = VDS3_VERSION;
+        vh[1] = type;
+        vh[2] = flags;
+        vh[3] = vds_channel(type);
+        wr32(vh + 4, seq);
+        wr32(vh + 8, (uint32_t)(now_ms() & 0xffffffff));
+        wr32(vh + 12, (uint32_t)plen);
+        buf_append(&c->out, vh, VDS3_HDR_SIZE);
+        if (plen > 0)
+            buf_append(&c->out, payload, plen);
+        return;
+    }
+    ws_frame_header(&c->out, VDS_HDR_SIZE + plen);
     uint8_t vh[VDS_HDR_SIZE];
     vh[0] = type;
     vh[1] = flags;
@@ -670,10 +757,18 @@ static void ws_send_vds(client_t *c, uint8_t type, uint8_t flags, uint32_t seq, 
     vh[3] = 0;
     wr32(vh + 4, (uint32_t)plen);
     wr32(vh + 8, seq);
-    buf_append(&c->out, hdr, hlen);
     buf_append(&c->out, vh, VDS_HDR_SIZE);
     if (plen > 0)
         buf_append(&c->out, payload, plen);
+}
+
+static void ws_send_vds(client_t *c, uint8_t type, uint8_t flags, uint32_t seq, const void *payload, size_t plen)
+{
+    if (c->state != C_WS)
+        return;
+    if (c->vds3 && seq == 0 && type != VDS_VIDEO && type != VDS_PATCH)
+        seq = ++c->tx_seq;
+    ws_send_vds_seq(c, type, flags, seq, payload, plen);
 }
 
 static void ws_send_close(client_t *c, uint16_t code)
@@ -713,6 +808,139 @@ static void send_config(client_t *c)
     wr16(buf + 6, (uint16_t)a->avcc_len);
     memcpy(buf + 8, a->avcc, a->avcc_len);
     ws_send_vds(c, VDS_CONFIG, 0, 0, buf, 8 + a->avcc_len);
+}
+
+/* ---------------- VDS3 stream cache (keyframe + resume) ---------------- */
+
+static void ring_clear(agent_t *a)
+{
+    for (int i = 0; i < FRAME_RING_MAX; i++) {
+        free(a->ring[i].data);
+        a->ring[i].data = NULL;
+    }
+    a->ring_head = 0;
+    a->ring_count = 0;
+    a->ring_bytes = 0;
+}
+
+static void ring_push(agent_t *a, uint8_t type, uint8_t flags, uint32_t seq, const uint8_t *data, size_t len)
+{
+    if (len > FRAME_MAX_CACHE) {
+        /* Too large to cache: drop history so a replay never has a hole. */
+        ring_clear(a);
+        return;
+    }
+    while (a->ring_count > 0 &&
+           (a->ring_count >= FRAME_RING_MAX || a->ring_bytes + len > FRAME_RING_BYTES)) {
+        frame_entry_t *old = &a->ring[a->ring_head];
+        a->ring_bytes -= old->len;
+        free(old->data);
+        old->data = NULL;
+        a->ring_head = (a->ring_head + 1) % FRAME_RING_MAX;
+        a->ring_count--;
+    }
+    uint8_t *copy = malloc(len ? len : 1);
+    if (!copy) {
+        ring_clear(a);
+        return;
+    }
+    memcpy(copy, data, len);
+    int idx = (a->ring_head + a->ring_count) % FRAME_RING_MAX;
+    a->ring[idx].seq = seq;
+    a->ring[idx].type = type;
+    a->ring[idx].flags = flags;
+    a->ring[idx].len = (uint32_t)len;
+    a->ring[idx].data = copy;
+    a->ring[idx].ts = now_ms();
+    a->ring_count++;
+    a->ring_bytes += len;
+}
+
+static frame_entry_t *ring_find(agent_t *a, uint32_t seq)
+{
+    for (int i = 0; i < a->ring_count; i++) {
+        frame_entry_t *e = &a->ring[(a->ring_head + i) % FRAME_RING_MAX];
+        if (e->seq == seq)
+            return e;
+    }
+    return NULL;
+}
+
+/* True when every frame after `after_seq` is still cached, contiguous and
+ * small enough to replay in one burst. */
+static bool ring_can_replay(agent_t *a, uint32_t after_seq, size_t *out_bytes, int *out_count)
+{
+    size_t bytes = 0;
+    int count = 0;
+    bool found = false;
+    uint32_t expect = after_seq + 1;
+    for (int i = 0; i < a->ring_count; i++) {
+        frame_entry_t *e = &a->ring[(a->ring_head + i) % FRAME_RING_MAX];
+        if (e->seq <= after_seq)
+            continue;
+        if (!found) {
+            if (e->seq != expect)
+                return false;
+            found = true;
+        } else if (e->seq != expect) {
+            return false;
+        }
+        expect++;
+        bytes += e->len;
+        count++;
+        if (bytes > REPLAY_MAX_BYTES || count > REPLAY_MAX_FRAMES)
+            return false;
+    }
+    if (!found && after_seq != a->stream_seq)
+        return false;
+    if (out_bytes)
+        *out_bytes = bytes;
+    if (out_count)
+        *out_count = count;
+    return true;
+}
+
+static void ring_replay(client_t *c, agent_t *a, uint32_t after_seq)
+{
+    for (int i = 0; i < a->ring_count; i++) {
+        frame_entry_t *e = &a->ring[(a->ring_head + i) % FRAME_RING_MAX];
+        if (e->seq <= after_seq)
+            continue;
+        if (buf_pending(&c->out) > HARD_LIMIT) {
+            /* Socket is already congested: a fresh IDR will catch this client up. */
+            c->need_keyframe = true;
+            return;
+        }
+        ws_send_vds_seq(c, e->type, e->flags, e->seq, e->data, e->len);
+    }
+    /* The burst is already caught up with the live stream: allow it to drain
+     * without being treated as a slow consumer for a moment. */
+    c->replay_until = now_ms() + REPLAY_GRACE_MS;
+}
+
+static void idr_cache_set(agent_t *a, uint32_t seq, const uint8_t *data, size_t len)
+{
+    if (len == 0 || len > IDR_CACHE_MAX)
+        return;
+    uint8_t *copy = malloc(len);
+    if (!copy)
+        return;
+    memcpy(copy, data, len);
+    free(a->idr_data);
+    a->idr_data = copy;
+    a->idr_len = (uint32_t)len;
+    a->idr_seq = seq;
+    a->idr_ms = now_ms();
+}
+
+static void send_session(client_t *c, bool resumed, bool idr)
+{
+    char json[256];
+    snprintf(json, sizeof json,
+             "{\"proto\":%d,\"resumed\":%s,\"idr\":%s,\"seq\":%u,\"session\":\"%s\"}",
+             VDS3_VERSION, resumed ? "true" : "false", idr ? "true" : "false",
+             g_agent.stream_seq, g_session);
+    ws_send_vds(c, VDS_SESSION, 0, 0, json, strlen(json));
 }
 
 /* ---------------- clipboard (X11 CLIPBOARD/PRIMARY) ---------------- */
@@ -1245,10 +1473,12 @@ static void handle_http(client_t *c)
     c->need_keyframe = false;
     logmsg("websocket open: %s", c->ip);
 
-    char welcome[384];
+    char welcome[448];
     snprintf(welcome, sizeof welcome,
-             "{\"proto\":2,\"server\":\"vdesk\",\"version\":\"%s\",\"session\":\"%s\","
-             "\"width\":%d,\"height\":%d,\"fps\":%d,\"caps\":[\"avc1\",\"clipboard-history\",\"flow-control\",\"stats\"]}",
+             "{\"proto\":3,\"server\":\"vdesk\",\"version\":\"%s\",\"session\":\"%s\","
+             "\"width\":%d,\"height\":%d,\"fps\":%d,"
+             "\"caps\":[\"avc1\",\"clipboard-history\",\"flow-control\",\"stats\","
+             "\"vds3\",\"resume\",\"ack\",\"keyframe-cache\"]}",
              VDESK_VERSION, g_session, g_agent.width, g_agent.height, g_agent.cfg.fps);
     ws_send_vds(c, VDS_WELCOME, 0, 0, welcome, strlen(welcome));
 
@@ -1278,23 +1508,78 @@ static int json_proto(const uint8_t *body, size_t len)
     return atoi(p);
 }
 
+static bool json_resume(const uint8_t *body, size_t len, char *sess, size_t sesssz, uint32_t *seq)
+{
+    char tmp[768];
+    size_t n = len < sizeof tmp - 1 ? len : sizeof tmp - 1;
+    memcpy(tmp, body, n);
+    tmp[n] = 0;
+    const char *r = strstr(tmp, "\"resume\"");
+    if (!r)
+        return false;
+    const char *s = strstr(r, "\"session\"");
+    if (!s)
+        return false;
+    s = strchr(s + 9, ':');
+    if (!s)
+        return false;
+    s++;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    if (*s != '"')
+        return false;
+    s++;
+    size_t i = 0;
+    while (*s && *s != '"' && i + 1 < sesssz)
+        sess[i++] = *s++;
+    sess[i] = 0;
+    if (*s != '"')
+        return false;
+    const char *q = strstr(r, "\"seq\"");
+    if (!q)
+        return false;
+    q = strchr(q + 5, ':');
+    if (!q)
+        return false;
+    q++;
+    while (*q == ' ' || *q == '\t')
+        q++;
+    if (!(*q >= '0' && *q <= '9'))
+        return false;
+    *seq = (uint32_t)strtoul(q, NULL, 10);
+    return sess[0] != 0;
+}
+
 static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
 {
-    if (n < VDS_HDR_SIZE)
+    size_t hsz = c->vds3 ? VDS3_HDR_SIZE : VDS_HDR_SIZE;
+    if (n < hsz)
         return;
-    uint8_t type = p[0];
-    uint32_t len = rd32(p + 4);
-    uint32_t seq = rd32(p + 8);
-    if (len > n - VDS_HDR_SIZE) {
+    uint8_t type;
+    uint32_t len, seq;
+    if (c->vds3) {
+        if (p[0] != VDS3_VERSION) {
+            ws_fail(c, 1002);
+            return;
+        }
+        type = p[1];
+        seq = rd32(p + 4);
+        len = rd32(p + 12);
+    } else {
+        type = p[0];
+        len = rd32(p + 4);
+        seq = rd32(p + 8);
+    }
+    if (len > n - hsz) {
         ws_fail(c, 1002);
         return;
     }
-    const uint8_t *body = p + VDS_HDR_SIZE;
+    const uint8_t *body = p + hsz;
 
     switch (type) {
     case VDS_HELLO: {
         int proto = json_proto(body, len);
-        if (proto != 1 && proto != 2) {
+        if (proto < 1 || proto > VDS3_VERSION) {
             send_error(c, "bad_proto", "unsupported protocol version");
             ws_send_close(c, 1008);
             return;
@@ -1305,11 +1590,42 @@ static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
         c->need_keyframe = true;
         c->flow = 0;
         c->flow_at_ms = now_ms();
+        c->resumed = false;
+        if (proto >= 3)
+            c->vds3 = true;
+
+        bool resumed = false, idr = false;
+        uint32_t rseq = 0;
+        if (c->vds3) {
+            char rsess[64] = "";
+            if (json_resume(body, len, rsess, sizeof rsess, &rseq) &&
+                strcmp(rsess, g_session) == 0 && rseq <= g_agent.stream_seq) {
+                if (ring_can_replay(&g_agent, rseq, NULL, NULL))
+                    resumed = true;
+            }
+            if (!resumed && g_agent.idr_data && g_agent.idr_len > 0 &&
+                g_agent.idr_seq > 0 && g_agent.idr_seq <= g_agent.stream_seq) {
+                if (ring_find(&g_agent, g_agent.idr_seq) &&
+                    ring_can_replay(&g_agent, g_agent.idr_seq - 1, NULL, NULL))
+                    idr = true;
+            }
+            send_session(c, resumed, idr);
+        }
         send_config(c);
         clip_history_send(c);
+        if (resumed) {
+            c->resumed = true;
+            c->need_keyframe = false;
+            g_agent.resumes++;
+            ring_replay(c, &g_agent, rseq);
+        } else if (idr) {
+            c->need_keyframe = false;
+            ring_replay(c, &g_agent, g_agent.idr_seq - 1);
+        }
         g_agent.cursor_dirty = true;
         if (first)
-            logmsg("client %s ready (hello)", c->ip);
+            logmsg("client %s ready (hello proto %d%s%s)", c->ip, proto,
+                   c->vds3 ? ", vds3" : "", resumed ? ", resumed" : "");
         break;
     }
     case VDS_INPUT:
@@ -1365,6 +1681,32 @@ static void client_handle_vds(client_t *c, const uint8_t *p, size_t n)
         if (c->ready)
             clip_history_clear(&g_agent);
         break;
+    case VDS_ACK:
+        if (c->ready && len >= 4) {
+            uint32_t ack = rd32(body);
+            if (ack > c->last_ack)
+                c->last_ack = ack;
+            c->last_ack_ms = now_ms();
+        }
+        break;
+    case VDS_NACK:
+        if (c->ready && len >= 4) {
+            uint32_t want = rd32(body);
+            frame_entry_t *e = ring_find(&g_agent, want);
+            if (e && e->type == VDS_PATCH) {
+                /* Patches are full-region RGBA: replaying one late is safe. */
+                ws_send_vds_seq(c, e->type, e->flags, e->seq, e->data, e->len);
+            } else if (e && e->type == VDS_VIDEO && (e->flags & VDS_FLAG_KEY)) {
+                ws_send_vds_seq(c, e->type, e->flags, e->seq, e->data, e->len);
+            } else if (g_agent.idr_data && g_agent.idr_len > 0) {
+                /* A lost delta frame cannot be replayed alone: resync from the
+                 * cached IDR (the client resets its decoder on KEY). */
+                ws_send_vds_seq(c, VDS_VIDEO, VDS_FLAG_KEY, g_agent.idr_seq, g_agent.idr_data, g_agent.idr_len);
+            } else {
+                c->need_keyframe = true;
+            }
+        }
+        break;
     default:
         break;
     }
@@ -1418,17 +1760,18 @@ static void ws_process(client_t *c)
 
         if (opcode == 0x2) {
             size_t off = 0, n = (size_t)plen;
-            while (n - off >= VDS_HDR_SIZE) {
+            while (n - off >= (c->vds3 ? VDS3_HDR_SIZE : VDS_HDR_SIZE)) {
                 const uint8_t *fp = payload + off;
-                uint32_t flen = rd32(fp + 4);
-                if ((size_t)flen > n - off - VDS_HDR_SIZE) {
+                size_t hsz = c->vds3 ? VDS3_HDR_SIZE : VDS_HDR_SIZE;
+                uint32_t flen = c->vds3 ? rd32(fp + 12) : rd32(fp + 4);
+                if ((size_t)flen > n - off - hsz) {
                     ws_fail(c, 1002);
                     break;
                 }
-                client_handle_vds(c, fp, VDS_HDR_SIZE + (size_t)flen);
+                client_handle_vds(c, fp, hsz + (size_t)flen);
                 if (c->state != C_WS)
                     break;
-                off += VDS_HDR_SIZE + (size_t)flen;
+                off += hsz + (size_t)flen;
             }
         } else if (opcode == 0x9) {
             ws_send_raw(c, 0xA, payload, (size_t)plen);
@@ -2649,9 +2992,36 @@ static bool capture_patch(agent_t *a, uint8_t *out_flags, size_t *out_len)
     return true;
 }
 
+/* Watermark check: clients that just received a replay/cache burst get a
+ * higher limit until their socket drains, so a catch-up burst is not treated
+ * as a slow consumer. */
+static bool client_has_room(client_t *c, int64_t now, bool key)
+{
+    size_t pending = buf_pending(&c->out);
+    if (c->replay_until > now)
+        return pending <= HARD_LIMIT;
+    return key ? pending <= KEY_WATER : pending <= HIGH_WATER;
+}
+
 static bool broadcast_patch(agent_t *a, uint8_t flags, const uint8_t *payload, size_t len)
 {
-    uint32_t seq = ++a->patch_seq;
+    int64_t now = now_ms();
+    bool target = false;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready || c->need_keyframe)
+            continue;
+        if (client_has_room(c, now, false)) {
+            target = true;
+            break;
+        }
+        /* Backpressured: mark now so a later patch cannot desync it. */
+        c->need_keyframe = true;
+    }
+    if (!target)
+        return false;
+    uint32_t seq = ++a->stream_seq;
+    a->patch_seq++;
     bool sent = false;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client_t *c = &g_clients[i];
@@ -2659,8 +3029,8 @@ static bool broadcast_patch(agent_t *a, uint8_t flags, const uint8_t *payload, s
             continue;
         if (c->need_keyframe)
             continue;
-        if (buf_pending(&c->out) <= HIGH_WATER) {
-            ws_send_vds(c, VDS_PATCH, flags, seq, payload, len);
+        if (client_has_room(c, now, false)) {
+            ws_send_vds_seq(c, VDS_PATCH, flags, seq, payload, len);
             sent = true;
         } else {
             /* Dropping a patch would desync the canvas: resync with an IDR. */
@@ -2668,6 +3038,7 @@ static bool broadcast_patch(agent_t *a, uint8_t flags, const uint8_t *payload, s
         }
     }
     if (sent) {
+        ring_push(a, VDS_PATCH, flags, seq, payload, len);
         a->total_patches++;
         a->stat_patches++;
         a->stat_patch_bytes += len;
@@ -2680,28 +3051,58 @@ static bool broadcast_patch(agent_t *a, uint8_t flags, const uint8_t *payload, s
 static void broadcast_video(agent_t *a, bool is_key, const uint8_t *data, size_t len)
 {
     uint8_t flags = (uint8_t)(is_key ? VDS_FLAG_KEY : 0);
-    uint32_t seq = ++a->video_seq;
+    int64_t now = now_ms();
+    bool target = false;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client_t *c = &g_clients[i];
         if (c->state != C_WS || !c->ready)
             continue;
-        size_t pending = buf_pending(&c->out);
         if (is_key) {
-            if (pending <= KEY_WATER) {
-                ws_send_vds(c, VDS_VIDEO, flags, seq, data, len);
+            if (client_has_room(c, now, true)) {
+                target = true;
+                break;
+            }
+            c->need_keyframe = true;
+        } else if (!c->need_keyframe) {
+            if (client_has_room(c, now, false)) {
+                target = true;
+                break;
+            }
+            c->need_keyframe = true;
+        }
+    }
+    if (!target)
+        return;
+    uint32_t seq = ++a->stream_seq;
+    a->video_seq++;
+    bool sent = false;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &g_clients[i];
+        if (c->state != C_WS || !c->ready)
+            continue;
+        if (is_key) {
+            if (client_has_room(c, now, true)) {
+                ws_send_vds_seq(c, VDS_VIDEO, flags, seq, data, len);
                 c->need_keyframe = false;
+                sent = true;
             } else {
                 c->need_keyframe = true;
             }
         } else if (!c->need_keyframe) {
-            if (pending <= HIGH_WATER) {
-                ws_send_vds(c, VDS_VIDEO, flags, seq, data, len);
+            if (client_has_room(c, now, false)) {
+                ws_send_vds_seq(c, VDS_VIDEO, flags, seq, data, len);
+                sent = true;
             } else {
                 c->need_keyframe = true;
             }
         }
         if (buf_pending(&c->out) > HARD_LIMIT)
             client_close(c, "slow consumer");
+    }
+    if (sent) {
+        ring_push(a, VDS_VIDEO, flags, seq, data, len);
+        if (is_key)
+            idr_cache_set(a, seq, data, len);
     }
 }
 
@@ -2764,6 +3165,11 @@ static void agent_cleanup(agent_t *a)
         a->clip_hist[i].text = NULL;
     }
     a->clip_hist_n = 0;
+    ring_clear(a);
+    free(a->idr_data);
+    a->idr_data = NULL;
+    a->idr_len = 0;
+    a->idr_seq = 0;
     if (a->dpy) {
         if (a->have_damage && a->damage)
             XDamageDestroy(a->dpy, a->damage);
@@ -2825,6 +3231,7 @@ static void send_stats(agent_t *a, int64_t now)
 
     size_t maxq = 0;
     int nclients = 0;
+    uint32_t ack_lag = 0;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client_t *c = &g_clients[i];
         if (c->state != C_WS || !c->ready)
@@ -2833,13 +3240,20 @@ static void send_stats(agent_t *a, int64_t now)
         size_t q = buf_pending(&c->out);
         if (q > maxq)
             maxq = q;
+        if (c->last_ack > 0 && a->stream_seq > c->last_ack) {
+            uint32_t lag = a->stream_seq - c->last_ack;
+            if (lag > ack_lag)
+                ack_lag = lag;
+        }
     }
     if (nclients == 0)
         return;
-    char json[224];
+    char json[256];
     int n = snprintf(json, sizeof json,
-                     "{\"fps\":%.1f,\"kbps\":%.0f,\"enc\":%.1f,\"q\":%zu,\"clients\":%d,\"mode\":\"%s\"}",
-                     fps, kbps, enc, maxq / 1024, nclients, a->video_mode ? "video" : "patch");
+                     "{\"fps\":%.1f,\"kbps\":%.0f,\"enc\":%.1f,\"q\":%zu,\"clients\":%d,\"mode\":\"%s\","
+                     "\"ack\":%u,\"seq\":%u,\"resumes\":%u}",
+                     fps, kbps, enc, maxq / 1024, nclients, a->video_mode ? "video" : "patch",
+                     ack_lag, a->stream_seq, a->resumes);
     if (n < 0)
         return;
     for (int i = 0; i < MAX_CLIENTS; i++) {

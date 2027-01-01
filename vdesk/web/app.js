@@ -27,6 +27,7 @@
     CURSOR: 0x06,
     PATCH: 0x07,
     STATS: 0x08,
+    SESSION: 0x09,
     CLIPBOARD: 0x15,
     CLIP_HISTORY: 0x1B,
     HELLO: 0x10,
@@ -39,6 +40,8 @@
     FLOW: 0x18,
     CLIP_PICK: 0x1C,
     CLIP_CLEAR: 0x1D,
+    ACK: 0x1E,
+    NACK: 0x1F,
   };
   const FLAG_KEY = 0x01;
   const CURSOR_HAS_IMAGE = 0x01;
@@ -49,7 +52,9 @@
   const INPUT_KEY = 3;
   const DESKTOP_URL = '/desk/';
   const BRIDGE_URL = '/desk/bridge';
-  const PROTO_VERSION = 2;
+  const PROTO_VERSION = 3;
+  const VDS3_VERSION = 3;
+  const ACK_INTERVAL_MS = 250;
   const CLIPBOARD_MAX_BYTES = 128 * 1024;
   const PING_INTERVAL_MS = 3000;
   const PING_TIMEOUT_MS = 10000;
@@ -178,6 +183,16 @@
     closeCode: 0,
     proto: 1,
     caps: [],
+    v3: false,
+    v3Session: null,
+    lastStreamSeq: 0,
+    resume: null,          // {session, seq} kept across a disconnect (VDS3)
+    resumed: false,
+    needKeyAfterConfig: false,
+    ackTimer: 0,
+    lastNackAt: 0,
+    helloDone: false,
+    helloFallback: 0,
 
     width: 0,
     height: 0,
@@ -295,6 +310,7 @@
     if (state.fatal) return;
     state.fatal = true;
     state.manualClose = true;
+    state.resume = null;
     teardownDecoder();
     stopPing();
     try {
@@ -366,21 +382,52 @@
   const textEncoder = new TextEncoder();
   const textDecoder = new TextDecoder();
 
-  function sendVds(type, flags, seq, payload) {
+  function vdsChannel(type) {
+    switch (type) {
+      case VDS.VIDEO:
+      case VDS.PATCH:
+        return 1;
+      case VDS.INPUT:
+        return 2;
+      case VDS.CLIPBOARD:
+      case VDS.CLIPBOARD_SET:
+      case VDS.CLIPBOARD_GET:
+      case VDS.CLIP_HISTORY:
+      case VDS.CLIP_PICK:
+      case VDS.CLIP_CLEAR:
+        return 3;
+      default:
+        return 0;
+    }
+  }
+
+  function sendVdsFrame(type, flags, seq, payload, v3) {
     const ws = state.ws;
     if (!ws || ws.readyState !== 1) return false;
     // Never let input queue up behind video on a congested link: dropping a
     // mouse move is far better than adding hundreds of ms of input latency.
     if (type === VDS.INPUT && ws.bufferedAmount > 512 * 1024) return false;
     const plen = payload ? payload.byteLength : 0;
-    const buf = new ArrayBuffer(12 + plen);
+    const hsz = v3 ? 16 : 12;
+    const buf = new ArrayBuffer(hsz + plen);
     const dv = new DataView(buf);
-    dv.setUint8(0, type);
-    dv.setUint8(1, flags || 0);
-    dv.setUint16(2, 0);
-    dv.setUint32(4, plen);
-    dv.setUint32(8, seq || 0);
-    if (plen) new Uint8Array(buf, 12).set(payload);
+    if (v3) {
+      // VDS3: [u8 ver][u8 type][u8 flags][u8 channel][u32 seq][u32 ts_ms][u32 len]
+      dv.setUint8(0, VDS3_VERSION);
+      dv.setUint8(1, type);
+      dv.setUint8(2, flags || 0);
+      dv.setUint8(3, vdsChannel(type));
+      dv.setUint32(4, seq || 0);
+      dv.setUint32(8, Math.round(performance.now()) >>> 0);
+      dv.setUint32(12, plen);
+    } else {
+      dv.setUint8(0, type);
+      dv.setUint8(1, flags || 0);
+      dv.setUint16(2, 0);
+      dv.setUint32(4, plen);
+      dv.setUint32(8, seq || 0);
+    }
+    if (plen) new Uint8Array(buf, hsz).set(payload);
     try {
       ws.send(buf);
       return true;
@@ -389,16 +436,73 @@
     }
   }
 
-  function sendHello() {
-    const json = JSON.stringify({
-      proto: PROTO_VERSION,
+  function sendVds(type, flags, seq, payload) {
+    return sendVdsFrame(type, flags, seq, payload, state.v3);
+  }
+
+  function sendHello(proto, resume) {
+    const payload = {
+      proto: proto,
       name: 'vdesk-web',
       w: window.innerWidth,
       h: window.innerHeight,
       dpr: window.devicePixelRatio || 1,
       caps: ['avc1', 'clipboard-history', 'flow-control', 'stats'],
-    });
-    sendVds(VDS.HELLO, 0, 0, textEncoder.encode(json));
+    };
+    if (proto >= 3) {
+      payload.caps.push('vds3', 'ack', 'resume', 'keyframe-cache');
+      if (resume && resume.session) payload.resume = { session: resume.session, seq: resume.seq || 0 };
+    }
+    // HELLO always uses the legacy frame: the agent switches the connection to
+    // VDS3 right after reading it.
+    sendVdsFrame(VDS.HELLO, 0, 0, textEncoder.encode(JSON.stringify(payload)), false);
+    if (proto >= 3) {
+      state.v3 = true;
+      state.helloDone = true;
+    }
+  }
+
+  /* VDS3 stream tracking: acknowledge the highest VIDEO/PATCH seq we received
+   * and NACK the first missing one (the agent replays it or resyncs from its
+   * cached IDR). */
+  function sendAck() {
+    if (!state.v3 || !state.wsOpen || !state.ready || !state.lastStreamSeq) return;
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, state.lastStreamSeq);
+    sendVds(VDS.ACK, 0, 0, b);
+  }
+
+  function startAck() {
+    stopAck();
+    sendAck();
+    state.ackTimer = window.setInterval(sendAck, ACK_INTERVAL_MS);
+  }
+
+  function stopAck() {
+    if (state.ackTimer) {
+      clearInterval(state.ackTimer);
+      state.ackTimer = 0;
+    }
+  }
+
+  function sendNack(seq) {
+    const now = performance.now();
+    if (now - state.lastNackAt < 300) return;
+    state.lastNackAt = now;
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, seq >>> 0);
+    sendVds(VDS.NACK, 0, 0, b);
+  }
+
+  function trackStreamSeq(seq, isKey) {
+    if (!state.v3 || !state.ready || !seq) return;
+    if (isKey || !state.lastStreamSeq) {
+      // A keyframe is a clean restart: it becomes the new resume baseline.
+      state.lastStreamSeq = seq;
+      return;
+    }
+    if (seq > state.lastStreamSeq + 1) sendNack(state.lastStreamSeq + 1);
+    if (seq > state.lastStreamSeq) state.lastStreamSeq = seq;
   }
 
   /* Client-driven backpressure: tell the agent how deep our decoder queue is.
@@ -507,9 +611,22 @@
       state.backoff = 300;
       state.closeCode = 0;
       state.everConnected = true;
+      state.v3 = false;
+      state.v3Session = null;
+      state.resumed = false;
+      state.helloDone = false;
       clearTimeout(state.veilTimer);
       state.veilTimer = 0;
-      sendHello();
+      // The agent sends WELCOME immediately; HELLO follows once we know the
+      // highest protocol both sides speak (VDS3 framing depends on it).
+      clearTimeout(state.helloFallback);
+      state.helloFallback = window.setTimeout(() => {
+        state.helloFallback = 0;
+        if (state.ws === ws && state.wsOpen && !state.helloDone) {
+          state.helloDone = true;
+          sendHello(2, null);
+        }
+      }, 1500);
       startPing();
       startFlow();
       setStatus('wait', 'Negotiating…');
@@ -549,13 +666,26 @@
     state.ready = false;
     stopPing();
     stopFlow();
+    stopAck();
     clearTimeout(state.firstFrameTimer);
     state.firstFrameTimer = 0;
-    teardownDecoder();
+    clearTimeout(state.helloFallback);
+    state.helloFallback = 0;
+    const fatalClose = state.closeCode === 1008 || state.closeCode === 1003 || state.closeCode === 1009;
+    // VDS3: keep the decoder alive across a short disconnect so the agent can
+    // replay the frames we missed and the stream continues without a keyframe.
+    const canResume = state.v3 && state.session && state.decoder && state.desc &&
+      !state.manualClose && !state.fatal && !fatalClose;
+    if (canResume) {
+      state.resume = { session: state.session, seq: state.lastStreamSeq };
+    } else {
+      state.resume = null;
+      teardownDecoder();
+    }
     releaseAllInput(true);
     setStatus('warn', 'Disconnected');
     if (state.manualClose || state.fatal) return;
-    if (state.closeCode === 1008 || state.closeCode === 1003 || state.closeCode === 1009) {
+    if (fatalClose) {
       fatal('Desktop unavailable', 'The server rejected this session (WebSocket ' + state.closeCode + ')');
       return;
     }
@@ -902,14 +1032,25 @@
   }
 
   function handleMessage(buf) {
-    if (buf.byteLength < 12) return;
+    const v3 = state.v3;
+    const hsz = v3 ? 16 : 12;
+    if (buf.byteLength < hsz) return;
     const dv = new DataView(buf);
-    const type = dv.getUint8(0);
-    const flags = dv.getUint8(1);
-    const len = dv.getUint32(4);
-    const seq = dv.getUint32(8);
-    if (12 + len > buf.byteLength) return;
-    const body = new Uint8Array(buf, 12, len);
+    let type, flags, len, seq;
+    if (v3) {
+      if (dv.getUint8(0) !== VDS3_VERSION) return;
+      type = dv.getUint8(1);
+      flags = dv.getUint8(2);
+      seq = dv.getUint32(4);
+      len = dv.getUint32(12);
+    } else {
+      type = dv.getUint8(0);
+      flags = dv.getUint8(1);
+      len = dv.getUint32(4);
+      seq = dv.getUint32(8);
+    }
+    if (hsz + len > buf.byteLength) return;
+    const body = new Uint8Array(buf, hsz, len);
 
     switch (type) {
       case VDS.WELCOME:
@@ -923,18 +1064,47 @@
           if (els.infoSession) els.infoSession.textContent = state.session || '–';
           if (els.sessionInfo) els.sessionInfo.textContent = state.agentVersion ? 'agent ' + state.agentVersion : 'cloud desktop';
           if (els.dashTransport) els.dashTransport.textContent = 'WS · VDS' + state.proto;
+          if (!state.resume || state.resume.session !== state.session) {
+            state.lastStreamSeq = 0;
+            state.resume = null;
+          } else {
+            state.lastStreamSeq = state.resume.seq || 0;
+          }
+          clearTimeout(state.helloFallback);
+          state.helloFallback = 0;
+          if (!state.helloDone) {
+            state.helloDone = true;
+            const helloProto = state.proto >= 3 ? 3 : Math.min(2, state.proto || 1);
+            sendHello(helloProto, state.resume);
+          }
+        } catch (e) { /* ignore */ }
+        break;
+      case VDS.SESSION:
+        try {
+          const s = JSON.parse(textDecoder.decode(body));
+          state.v3Session = s;
+          if (s.resumed && state.decoder && state.desc) {
+            state.resumed = true;
+            state.awaitingKey = false;
+            state.needKeyAfterConfig = false;
+          } else {
+            state.resumed = false;
+            state.needKeyAfterConfig = s.resumed ? true : !s.idr;
+          }
         } catch (e) { /* ignore */ }
         break;
       case VDS.CONFIG:
         handleConfig(body);
         break;
       case VDS.VIDEO:
+        trackStreamSeq(seq, (flags & FLAG_KEY) !== 0);
         if (state.ready && !state.paused) {
           state.byteCount += len;
           decodeVideo(flags, seq, body);
         }
         break;
       case VDS.PATCH:
+        trackStreamSeq(seq, false);
         if (state.ready && !state.paused) {
           state.byteCount += len;
           handlePatch(flags, body);
@@ -976,6 +1146,8 @@
       return;
     }
     const desc = body.slice(8, 8 + dlen);
+    const same = !!state.desc && state.desc.byteLength === desc.byteLength &&
+      state.desc.every((b, i) => b === desc[i]);
     const hex = (b) => b.toString(16).padStart(2, '0');
     state.width = w;
     state.height = h;
@@ -987,17 +1159,40 @@
     els.screen.height = h;
     state.ready = true;
     state.firstFrame = false;
+    if (state.resumed && state.decoder && same) {
+      // VDS3 seamless resume: the decoder kept its reference frames and the
+      // agent replayed what we missed — keep decoding without a keyframe.
+      state.resume = null;
+      fit();
+      els.statRes.textContent = w + '×' + h;
+      if (els.infoRes) els.infoRes.textContent = w + '×' + h;
+      if (els.infoCodec) els.infoCodec.textContent = state.codec;
+      sendQuality();
+      startFlow();
+      startAck();
+      setStatus('ok', 'Connected');
+      return;
+    }
+    state.resumed = false;
+    state.resume = null;
     state.hwAccel = 'prefer-hardware';
     configureDecoder();
     if (state.fatal) return;
     fit();
-    sendKeyframeReq();
+    const sess = state.v3Session;
+    if (!(sess && !state.needKeyAfterConfig && (sess.idr || sess.resumed))) {
+      // Fresh VDS3 clients get the cached IDR + GOP from the agent right away;
+      // legacy agents and cache misses still need to ask for a keyframe.
+      sendKeyframeReq();
+    }
+    state.needKeyAfterConfig = false;
     armFirstFrameWatchdog();
     els.statRes.textContent = w + '×' + h;
     if (els.infoRes) els.infoRes.textContent = w + '×' + h;
     if (els.infoCodec) els.infoCodec.textContent = state.codec;
     sendQuality();
     startFlow();
+    startAck();
     setStatus('ok', 'Connected');
   }
 

@@ -166,7 +166,7 @@ def main() -> int:
     if mtype != 0x01:
         raise SmokeError(f"expected WELCOME, got type {mtype}")
     welcome = json.loads(body.decode("utf-8"))
-    if welcome.get("proto") not in (1, 2) or welcome.get("server") != "vdesk":
+    if welcome.get("proto") not in (1, 2, 3) or welcome.get("server") != "vdesk":
         raise SmokeError(f"bad WELCOME: {welcome}")
 
     ws.send_vds(0x10, payload=json.dumps({"proto": 2, "name": "ws-smoke"}).encode("utf-8"))

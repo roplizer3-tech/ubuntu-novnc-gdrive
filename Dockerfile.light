@@ -27,7 +27,7 @@ RUN set -eux; \
     mkdir -p /build; \
     gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /src/isolation/libcgroup_proc.c -ldl; \
     gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /src/vdesk/src/vdesk-agent.c \
-      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"10.0.0"'; \
+      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"10.1.0"'; \
     ls -l /build
 
 # ---------------------------------------------------------------------------
@@ -189,7 +189,7 @@ RUN set -eux; \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v10.0.0-light" > /system-init/.image_version; \
+    echo "v10.1.0-light" > /system-init/.image_version; \
     groupadd -g 1000 vdesk 2>/dev/null || groupadd vdesk; \
     useradd -m -u 1000 -g vdesk -d /home/vdesk -s /bin/bash vdesk; \
     for grp in sudo audio video netdev plugdev dialout cdrom floppy scanner render input; do \
