@@ -11,7 +11,15 @@ USER_NAME="${VDESK_USER:-vdesk}"
 USER_HOME="/home/${USER_NAME}"
 
 if ! id "$USER_NAME" >/dev/null 2>&1; then
-  echo "[migrate-v9] desktop user ${USER_NAME} missing; skipping"
+  # Safety net: the entrypoint reconciliation normally creates the user from the
+  # image's /etc/passwd. If it could not (uid conflict, unusual snapshot),
+  # create it here with the next free uid.
+  echo "[migrate-v9] creating missing desktop user ${USER_NAME}"
+  getent group "$USER_NAME" >/dev/null 2>&1 || groupadd "$USER_NAME" || true
+  useradd -m -g "$USER_NAME" -d "$USER_HOME" -s /bin/bash "$USER_NAME" || true
+fi
+if ! id "$USER_NAME" >/dev/null 2>&1; then
+  echo "[migrate-v9] ERROR: desktop user ${USER_NAME} still missing" >&2
   exit 0
 fi
 USER_UID="$(id -u "$USER_NAME")"

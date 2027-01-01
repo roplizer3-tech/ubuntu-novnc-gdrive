@@ -271,11 +271,18 @@ while IFS=: read -r uname _ uid gid _ uhome ushell; do
   if ! getent passwd "$uname" >/dev/null 2>&1; then
     gname="$(awk -F: -v g="$gid" '$3==g {print $1; exit}' /run/base-etc/group)"
     if [ "${uid:-0}" -ge 1000 ] 2>/dev/null; then
-      # Real login user (vdesk): keep uid/gid/home/shell and create the home.
+      # Real login user (vdesk): keep uid 1000 when it is free, otherwise take
+      # the next free uid (old Ubuntu-based snapshots already used 1000 for
+      # their "ubuntu" account). The session resolves the uid at runtime.
+      if getent passwd "$uid" >/dev/null 2>&1; then
+        last_uid="$(awk -F: '$3>=1000 && $3<60000 {print $3}' /etc/passwd | sort -n | tail -1)"
+        uid=$(( ${last_uid:-999} + 1 ))
+        echo "[entrypoint] uid ${uid} for ${uname} (uid in image was taken)"
+      fi
       if [ -n "$gname" ] && getent group "$gname" >/dev/null 2>&1; then
-        useradd -m -u "$uid" -g "$gname" -d "${uhome:-/home/$uname}" -s "${ushell:-/bin/bash}" "$uname" 2>/dev/null || true
+        useradd -m -u "$uid" -g "$gname" -d "${uhome:-/home/$uname}" -s "${ushell:-/bin/bash}" "$uname" || true
       else
-        useradd -m -u "$uid" -d "${uhome:-/home/$uname}" -s "${ushell:-/bin/bash}" "$uname" 2>/dev/null || true
+        useradd -m -u "$uid" -U -d "${uhome:-/home/$uname}" -s "${ushell:-/bin/bash}" "$uname" || true
       fi
     elif [ -n "$gname" ] && getent group "$gname" >/dev/null 2>&1; then
       useradd -r -g "$gname" -d "${uhome:-/nonexistent}" -s "${ushell:-/usr/sbin/nologin}" -M "$uname" 2>/dev/null || true
@@ -468,8 +475,9 @@ cleanup() {
     kill "$WATCHDOG_PID" 2>/dev/null || true
   fi
   if [ -x /system-init/scripts/session-keeper.py ] && [ -S /tmp/.X11-unix/X1 ]; then
-    HOME=/home/vdesk DESK_USER=vdesk DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/1000 \
-      DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    VD_UID="$(id -u vdesk 2>/dev/null || echo 1000)"
+    HOME=/home/vdesk DESK_USER=vdesk DISPLAY=:1 XDG_RUNTIME_DIR="/run/user/${VD_UID}" \
+      DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${VD_UID}/bus" \
       python3 /system-init/scripts/session-keeper.py --snapshot >/dev/null 2>&1 || true
   fi
   if [ "${BACKUP_ENABLED_EFFECTIVE:-true}" = "true" ]; then
