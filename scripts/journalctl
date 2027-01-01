@@ -2,8 +2,11 @@
 """Lightweight journalctl replacement for the container's simulated services.
 
 Reads the service logs written by systemd_shim from /var/log/systemd-user.
-Supports the common flags used inside the desktop (-u/--unit, -n/--lines,
--f/--follow, --no-pager, --user, --system).
+Supports the flags used inside the desktop:
+  -u/--unit (repeatable), -n/--lines, -f/--follow, --no-pager, --user, --system,
+  --since/-S, --until/-U (timestamps, "today", "yesterday", "5 min ago", "-1h"),
+  -b/--boot, -o cat, -r/--reverse, -p/--priority (accepted, ignored), -q.
+Follow only prints new lines (tracks file offsets) instead of repeating the tail.
 """
 
 from __future__ import annotations
@@ -11,28 +14,106 @@ from __future__ import annotations
 import argparse
 import glob
 import os
+import re
 import sys
 import time
+from datetime import datetime
 
 sys.path.insert(0, "/system-init/lib")
 import systemd_shim as shim  # noqa: E402
 
-LOG_DIR = "/var/log/systemd-user"
+LOG_DIR = os.environ.get("VDESK_JOURNAL_DIR", "/var/log/systemd-user")
+HEADER_RE = re.compile(r"^=== Starting (.+) at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) ===$")
 
 
-def unit_log_paths(unit: str, user_mode: bool) -> list[str]:
+def unit_log_paths(unit: str) -> list[str]:
     uname = shim.normalize_unit_name(unit)
     base = shim.escape_unit_name(uname)
     return [os.path.join(LOG_DIR, f"{base}.log")]
 
 
-def tail_file(path: str, lines: int) -> list[str]:
+def boot_time() -> float:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            content = fh.readlines()
-        return content[-lines:] if lines > 0 else content
-    except OSError:
-        return []
+        with open("/proc/uptime", "r", encoding="utf-8") as fh:
+            return time.time() - float(fh.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def parse_time(value: str | None, now: float | None = None) -> float | None:
+    if not value:
+        return None
+    now = time.time() if now is None else now
+    text = value.strip()
+    low = text.lower()
+    if low == "now":
+        return now
+    if low == "today":
+        lt = time.localtime(now)
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    if low == "yesterday":
+        base = parse_time("today", now) or now
+        return base - 86400
+    ago = low.endswith("ago")
+    if ago:
+        low = low[:-3].strip()
+    m = re.match(r"^(-?)(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hour|hours|d|day|days|w|week|weeks)\b", low)
+    if m:
+        sign = -1 if (m.group(1) == "-" or ago) else 1
+        n = int(m.group(2))
+        mult = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[m.group(3)[0]]
+        return now + sign * n * mult
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%H:%M:%S", "%H:%M"):
+        try:
+            dt = datetime.strptime(text, fmt)
+            if fmt in ("%H:%M:%S", "%H:%M"):
+                lt = time.localtime(now)
+                dt = dt.replace(year=lt.tm_year, month=lt.tm_mon, day=lt.tm_mday)
+            return dt.timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_log_text(text: str, fallback_ts: float) -> list[tuple[float, str, bool]]:
+    """Split a log chunk into (timestamp, line, is_header)."""
+    out: list[tuple[float, str, bool]] = []
+    cur = None
+    for raw in text.splitlines():
+        m = HEADER_RE.match(raw)
+        if m:
+            try:
+                cur = time.mktime(time.strptime(m.group(2), "%Y-%m-%d %H:%M:%S"))
+            except ValueError:
+                cur = None
+            out.append((cur if cur is not None else fallback_ts, raw, True))
+            continue
+        out.append((cur if cur is not None else fallback_ts, raw, False))
+    return out
+
+
+def read_entries(paths: list[str], since: float | None, until: float | None) -> list[tuple[float, str, bool]]:
+    entries: list[tuple[float, str, bool]] = []
+    order = 0
+    for path in paths:
+        try:
+            fallback = os.stat(path).st_mtime
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                content = fh.read()
+        except OSError:
+            continue
+        for ts, line, is_header in parse_log_text(content, fallback):
+            if since is not None and ts < since:
+                order += 1
+                continue
+            if until is not None and ts > until:
+                order += 1
+                continue
+            entries.append((ts, line, is_header))
+            order += 1
+    # Stable chronological merge across units (timestamp, then original order).
+    entries.sort(key=lambda e: e[0])
+    return entries
 
 
 def main() -> int:
@@ -51,43 +132,100 @@ def main() -> int:
     parser.add_argument("-b", "--boot", action="store_true")
     parser.add_argument("-p", "--priority", default=None)
     parser.add_argument("-q", "--quiet", action="store_true")
+    parser.add_argument("-S", "--since", default=None)
+    parser.add_argument("-U", "--until", default=None)
     parser.add_argument("args", nargs="*")
-    ns, _unknown = parser.parse_known_args()
+    # `--since -1h` would otherwise be parsed as an option by argparse.
+    raw = sys.argv[1:]
+    fixed: list[str] = []
+    i = 0
+    while i < len(raw):
+        tok = raw[i]
+        if tok in ("-S", "--since", "-U", "--until") and i + 1 < len(raw) and raw[i + 1].startswith("-"):
+            fixed.append(tok + "=" + raw[i + 1])
+            i += 2
+            continue
+        fixed.append(tok)
+        i += 1
+    ns, _unknown = parser.parse_known_args(fixed)
 
     units = list(ns.unit)
     if not units:
-        units = ["*"]
         paths = sorted(glob.glob(os.path.join(LOG_DIR, "*.log")))
+        if not paths:
+            if not ns.quiet:
+                print("-- No entries --")
+            return 0
     else:
         paths = []
         for u in units:
-            for p in unit_log_paths(u, user_mode=ns.user):
+            for p in unit_log_paths(u):
                 if os.path.isfile(p):
                     paths.append(p)
+        if not paths:
+            if not ns.quiet:
+                for u in units:
+                    print(f"-- No entries for {u} --")
+            return 0
 
-    if not paths:
-        for u in units:
-            print(f"-- No entries for {u} --")
-        return 0
+    now = time.time()
+    since = parse_time(ns.since, now)
+    until = parse_time(ns.until, now)
+    if ns.boot:
+        since = max(since or 0.0, boot_time())
+    if ns.since and since is None and not ns.quiet:
+        print(f"Failed to parse timestamp: {ns.since}", file=sys.stderr)
 
-    limit = max(1, ns.lines)
-    collected: list[str] = []
-    for path in paths:
-        collected.extend(tail_file(path, limit))
+    entries = read_entries(paths, since, until)
+    # Header lines ("=== Starting unit at ... ===") only carry timestamps for
+    # filtering; they are not journal entries and are not printed.
+    entries = [e for e in entries if not e[2] and e[1].strip()]
+    limit = ns.lines
+    if limit is not None and limit >= 0:
+        entries = entries[-limit:] if limit > 0 else []
     if ns.reverse:
-        collected.reverse()
-    collected = collected[-limit:] if len(units) > 1 else collected
-    sys.stdout.write("".join(collected))
+        entries.reverse()
+    if not ns.quiet:
+        for _ts, line, _hdr in entries:
+            sys.stdout.write(line + "\n")
+        sys.stdout.flush()
 
     if ns.follow:
+        offsets: dict[str, int] = {}
+        for path in paths:
+            try:
+                offsets[path] = os.path.getsize(path)
+            except OSError:
+                offsets[path] = 0
         try:
             while True:
-                time.sleep(1.0)
-                for path in paths:
-                    extra = tail_file(path, ns.lines)
-                    if extra:
-                        sys.stdout.write("".join(extra))
-                        sys.stdout.flush()
+                time.sleep(0.5)
+                # pick up units/log files created after follow started
+                if not units:
+                    for path in sorted(glob.glob(os.path.join(LOG_DIR, "*.log"))):
+                        if path not in offsets:
+                            offsets[path] = 0
+                for path in list(offsets):
+                    try:
+                        size = os.path.getsize(path)
+                    except OSError:
+                        continue
+                    if size < offsets[path]:
+                        offsets[path] = 0
+                    if size == offsets[path]:
+                        continue
+                    try:
+                        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                            fh.seek(offsets[path])
+                            chunk = fh.read()
+                            offsets[path] = fh.tell()
+                    except OSError:
+                        continue
+                    for _ts, line, is_header in parse_log_text(chunk, time.time()):
+                        if is_header or not line.strip():
+                            continue
+                        sys.stdout.write(line + "\n")
+                    sys.stdout.flush()
         except KeyboardInterrupt:
             pass
     return 0

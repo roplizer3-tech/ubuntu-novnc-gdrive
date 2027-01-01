@@ -27,7 +27,7 @@ RUN set -eux; \
     mkdir -p /build; \
     gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /src/isolation/libcgroup_proc.c -ldl; \
     gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /src/vdesk/src/vdesk-agent.c \
-      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"10.2.0"'; \
+      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"10.3.0"'; \
     ls -l /build
 
 # ---------------------------------------------------------------------------
@@ -122,7 +122,9 @@ RUN set -eux; \
     cp /build/vdesk-agent /system-init/bin/vdesk-agent; \
     cp -a /ctx/vdesk/web /system-init/vdesk/web; \
     cp /ctx/systemd/systemd_shim.py /system-init/lib/systemd_shim.py; \
+    cp /ctx/systemd/timers.py /system-init/lib/timers.py; \
     cp /ctx/systemd/units/*.service /system-init/units/; \
+    cp /ctx/systemd/units/*.timer /system-init/units/; \
     cp /ctx/scripts/systemctl-wrapper /system-init/bin/systemctl; \
     cp /ctx/scripts/busctl /system-init/bin/busctl; \
     cp /ctx/scripts/loginctl /system-init/bin/loginctl; \
@@ -189,7 +191,7 @@ RUN set -eux; \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v10.2.0-light" > /system-init/.image_version; \
+    echo "v10.3.0-light" > /system-init/.image_version; \
     groupadd -g 1000 vdesk 2>/dev/null || groupadd vdesk; \
     useradd -m -u 1000 -g vdesk -d /home/vdesk -s /bin/bash vdesk; \
     for grp in sudo audio video netdev plugdev dialout cdrom floppy scanner render input; do \

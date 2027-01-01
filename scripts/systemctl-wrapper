@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 sys.path.insert(0, "/system-init/lib")
 import systemd_shim as shim  # noqa: E402
@@ -161,7 +162,10 @@ def run_unit_mode(opts: dict, pos: list[str], user_mode: bool, home: str) -> int
                 f"loaded ({cfg['fragment_path']}; {'enabled' if enabled else 'disabled'})"
                 if cfg else "not-found"
             )
-            act_str = "active (running)" if active else "inactive (dead)"
+            if uname.endswith(".timer"):
+                act_str = "active (waiting)" if active else "inactive (dead)"
+            else:
+                act_str = "active (running)" if active else "inactive (dead)"
             print(f"● {uname} - {cfg['description'] if cfg else uname}")
             print(f"     Loaded: {loaded_str}")
             print(f"     Active: {act_str}")
@@ -325,6 +329,34 @@ def run_unit_mode(opts: dict, pos: list[str], user_mode: bool, home: str) -> int
         return 0
 
     if cmd == "list-jobs":
+        return 0
+
+    if cmd == "list-timers":
+        try:
+            import timers
+        except ImportError:
+            print("No timers found.")
+            return 0
+        now = time.time()
+        rows = timers.list_timers(user_mode=user_mode, home=home, now=now)
+        if not rows:
+            print("0 timers listed.")
+            return 0
+        print(f"{'NEXT':<24} {'LEFT':<10} {'LAST':<24} {'UNIT':<30} ACTIVATES")
+        for r in rows:
+            nxt = time.strftime("%a %Y-%m-%d %H:%M:%S", time.localtime(r["next"])) if r["next"] else "n/a"
+            left = ""
+            if r["next"]:
+                sec = max(0, int(r["next"] - now))
+                if sec >= 3600:
+                    left = f"{sec // 3600}h {sec % 3600 // 60}min"
+                elif sec >= 60:
+                    left = f"{sec // 60}min {sec % 60}s"
+                else:
+                    left = f"{sec}s"
+            last = time.strftime("%a %Y-%m-%d %H:%M:%S", time.localtime(r["last"])) if r["last"] else "n/a"
+            print(f"{nxt:<24} {left:<10} {last:<24} {r['unit']:<30} {r['target']}")
+        print(f"\n{len(rows)} timers listed.")
         return 0
 
     if user_mode:

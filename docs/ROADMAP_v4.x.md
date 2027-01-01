@@ -3,6 +3,15 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v10.3.0-light — Shim S1: systemd timers, journal filters, multi-user units, daily backup timer (delivered)
+
+- **Timer units (`systemd/timers.py`):** parses `[Timer]` (`OnCalendar`, `OnBootSec`, `OnActiveSec`, `OnUnitActiveSec`, `Unit=`, `Persistent=`, `AccuracySec=`); calendar subset covers `minutely/hourly/daily/weekly/monthly/yearly`, `*-*-* HH:MM[:SS]`, weekday specs (`Mon..Fri`), ranges and steps (`*:0/15`). The watchdog arms enabled timers at boot, fires the target unit in a worker thread when due, records last/next/count in `/run/vdesk-timers.json` and never blocks supervision.
+- **systemctl surface:** `systemctl list-timers` (NEXT / LEFT / LAST / UNIT / ACTIVATES), timer `status` shows `active (waiting)`, `is-active`/`start`/`stop`/`enable --now` work for `.timer` units; `list-unit-files` includes timers and targets.
+- **Daily backup timer:** `vdesk-backup.service` (oneshot `vdesk backup create`) + `vdesk-backup.timer` (`OnCalendar=*-*-* 03:30:00`), enabled at boot and shipped in the image.
+- **journalctl:** `--since/-S`, `--until/-U` (absolute timestamps, `today`, `yesterday`, `5 min ago`, `-1h`), `-b/--boot`, `-o cat`, chronological merge across multiple `-u` units, and `-f` now tracks file offsets instead of re-printing the tail.
+- **User units:** the watchdog discovers services in every user's `~/.config/systemd/user/*.wants` (root + `/home/*`), not just root, and launches them with the right home.
+- **Tests/CI:** 53 pytest (calendar parser, timer firing/reschedule, stopped timers, list-timers output, journalctl filters/merge/cat); CI step creates a live `OnActiveSec=1` timer inside the container and verifies it fires, checks `list-timers`, `is-active`, `status (waiting)` and journalctl filters.
+
 ## 0. v10.2.0-light — VDS3 C2: GCC-like congestion control, adaptive FPS, NACK recovery (delivered)
 
 - **GCC-like controller (client, Auto mode):** samples RTT (10 s windowed minimum + gradient), decoder queue depth, flow level and the agent's ack lag every 500 ms; multiplicative decrease on overuse, additive increase after two clean samples; target bitrate clamped to 1–8 Mbps with hysteresis on fps changes. The target maps to CRF (22–38) and an fps target (15/20/24/30/60, capped at 15–20 when RTT > 120–180 ms).

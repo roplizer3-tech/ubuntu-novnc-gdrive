@@ -31,9 +31,19 @@ def shim(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def wrapper(shim, monkeypatch):
+def timers(shim, tmp_path, monkeypatch):
+    """systemd/timers.py bound to the patched shim with tmp state/unit roots."""
+    sys.modules["systemd_shim"] = shim
+    module = _load("timers", ROOT / "systemd" / "timers.py")
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "timers.json"))
+    return module
+
+
+@pytest.fixture()
+def wrapper(shim, timers, monkeypatch):
     """systemctl-wrapper bound to the patched shim (module import is cached)."""
     sys.modules["systemd_shim"] = shim
+    sys.modules["timers"] = timers
     module = _load("systemctl_wrapper", ROOT / "scripts" / "systemctl-wrapper")
     return module
 

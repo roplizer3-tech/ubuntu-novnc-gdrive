@@ -25,9 +25,16 @@ import urllib.request
 sys.path.insert(0, "/system-init/lib")
 import systemd_shim as shim  # noqa: E402
 
+try:
+    import timers  # noqa: E402
+except ImportError:  # pragma: no cover - timers module ships with the image
+    timers = None
+
 POLL_INTERVAL = 1.5
-SYSTEM_WANTS = "/etc/systemd/system/multi-user.target.wants"
-USER_WANTS_GLOB = "/root/.config/systemd/user/*.wants/*.service"
+SYSTEM_WANTS_DIRS = [
+    "/etc/systemd/system/multi-user.target.wants",
+    "/etc/systemd/system/timers.target.wants",
+]
 RESTART_POLICIES = {"always", "on-success", "on-failure", "on-abnormal", "on-abort", "on-watchdog"}
 EVENTS_FILE = "/run/watchdog-events.jsonl"
 PROBE_TIMEOUT = 2.0
@@ -74,21 +81,31 @@ def probe(unit: str) -> bool | None:
         return False
 
 
-def discover_units() -> list[tuple[str, bool]]:
-    units: list[tuple[str, bool]] = []
-    seen: set[tuple[str, bool]] = set()
-    for path in sorted(glob.glob(os.path.join(SYSTEM_WANTS, "*.service"))):
-        name = os.path.basename(path)
-        key = (name, False)
-        if key not in seen:
-            seen.add(key)
-            units.append(key)
-    for path in sorted(glob.glob(USER_WANTS_GLOB)):
-        name = os.path.basename(path)
-        key = (name, True)
-        if key not in seen:
-            seen.add(key)
-            units.append(key)
+def user_homes() -> list[str]:
+    homes = ["/root"]
+    for path in sorted(glob.glob("/home/*")):
+        if os.path.isdir(os.path.join(path, ".config", "systemd", "user")):
+            homes.append(path)
+    return homes
+
+
+def discover_units() -> list[tuple[str, bool, str]]:
+    """Enabled services in the system scope and every user's --user scope."""
+    units: list[tuple[str, bool, str]] = []
+    seen: set[tuple[str, bool, str]] = set()
+    for wants in SYSTEM_WANTS_DIRS:
+        for path in sorted(glob.glob(os.path.join(wants, "*.service"))):
+            key = (os.path.basename(path), False, "/root")
+            if key not in seen:
+                seen.add(key)
+                units.append(key)
+    for home in user_homes():
+        pattern = os.path.join(home, ".config", "systemd", "user", "*.wants", "*.service")
+        for path in sorted(glob.glob(pattern)):
+            key = (os.path.basename(path), True, home)
+            if key not in seen:
+                seen.add(key)
+                units.append(key)
     return units
 
 
@@ -116,10 +133,10 @@ def main() -> int:
     signal.signal(signal.SIGINT, _handle)
 
     log("service supervisor started")
-    state: dict[tuple[str, bool], dict] = {}
-    restart_history: dict[tuple[str, bool], collections.deque] = collections.defaultdict(collections.deque)
-    probe_failures: dict[tuple[str, bool], int] = collections.defaultdict(int)
-    gave_up: set[tuple[str, bool]] = set()
+    state: dict[tuple[str, bool, str], dict] = {}
+    restart_history: dict[tuple[str, bool, str], collections.deque] = collections.defaultdict(collections.deque)
+    probe_failures: dict[tuple[str, bool, str], int] = collections.defaultdict(int)
+    gave_up: set[tuple[str, bool, str]] = set()
 
     while not stopping:
         now = time.monotonic()
@@ -132,10 +149,10 @@ def main() -> int:
             if key not in current_keys:
                 probe_failures.pop(key, None)
 
-        for unit, user_mode in current:
+        for unit, user_mode, home in current:
             if stopping:
                 break
-            key = (unit, user_mode)
+            key = (unit, user_mode, home)
             active, _pid, st_data = shim.is_unit_active(unit, user_mode=user_mode)
 
             if active:
@@ -151,7 +168,7 @@ def main() -> int:
                     continue
                 probe_failures[key] = 0
                 try:
-                    cfg = shim.load_unit_config(unit, user_mode=user_mode, home="/root") or {}
+                    cfg = shim.load_unit_config(unit, user_mode=user_mode, home=home) or {}
                 except Exception:
                     cfg = {}
                 if str(cfg.get("restart") or "no").lower() not in RESTART_POLICIES:
@@ -159,13 +176,13 @@ def main() -> int:
                 log(f"{unit} failed health probe {PROBE_FAILURES_BEFORE_RESTART}x; restarting")
                 emit_event("probe_restart", unit, user_mode=user_mode)
                 shim.stop_unit(unit, user_mode=user_mode)
-                ok, msg = shim.start_unit(unit, user_mode=user_mode, home="/root")
+                ok, msg = shim.start_unit(unit, user_mode=user_mode, home=home)
                 if not ok:
                     log(f"failed to restart {unit} after probe failure: {msg}")
                 continue
 
             try:
-                cfg = shim.load_unit_config(unit, user_mode=user_mode, home="/root") or {}
+                cfg = shim.load_unit_config(unit, user_mode=user_mode, home=home) or {}
             except Exception:
                 cfg = {}
             restart = str(cfg.get("restart") or "no").lower()
@@ -199,7 +216,7 @@ def main() -> int:
                 state.pop(key, None)
                 continue
 
-            ok, msg = shim.start_unit(unit, user_mode=user_mode, home="/root")
+            ok, msg = shim.start_unit(unit, user_mode=user_mode, home=home)
             hist.append(now)
             st["attempts"] += 1
             delay = min(base_delay * (2 ** min(st["attempts"] - 1, 4)), 60.0)
@@ -210,6 +227,14 @@ def main() -> int:
             else:
                 log(f"failed to restart {unit}: {msg}")
                 emit_event("restart_failed", unit, user_mode=user_mode, error=str(msg)[:200])
+
+        if timers is not None:
+            try:
+                for tunit, ttarget in timers.tick():
+                    log(f"timer {tunit} triggered {ttarget}")
+                    emit_event("timer", tunit, target=ttarget)
+            except Exception as exc:  # noqa: BLE001 - scheduling must never stop supervision
+                log(f"timer tick error: {exc}")
 
         sleep_until = time.monotonic() + POLL_INTERVAL
         while not stopping and time.monotonic() < sleep_until:

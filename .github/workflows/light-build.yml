@@ -64,7 +64,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v10.2.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v10.3.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -101,7 +101,7 @@ jobs:
             systemctl is-active etc-persist.service | grep -q active
             # v10: distro CLI, Arabic/RTL assets, setup wizard, launcher
             test -x /usr/local/bin/vdesk
-            vdesk version | grep -q "v10.2.0"
+            vdesk version | grep -q "v10.3.0"
             vdesk info | grep -q "vdesk OS"
             vdesk apps | grep -qi "chromium\|terminal\|thunar"
             vdesk sandbox | grep -q "sandbox-mode"
@@ -112,6 +112,28 @@ jobs:
           '
           docker exec ci-light bash -c 'grep -q "^BACKUP_ENABLED=.false.$" /run/secrets/telegram.env'
           docker logs ci-light | tail -20
+
+      - name: Timers + journal test (shim S1)
+        run: |
+          set -euo pipefail
+          docker exec ci-light bash -c '
+            set -e
+            test -f /system-init/lib/timers.py
+            systemctl list-timers | grep -q "vdesk-backup.timer"
+            systemctl list-timers | grep -q "vdesk-backup.service"
+            systemctl is-active vdesk-backup.timer | grep -q active
+            systemctl status vdesk-backup.timer | grep -q "active (waiting)"
+            journalctl -u vdesk.service -n 3 --no-pager | grep -q "vdesk-agent"
+            journalctl -u vdesk.service --since "-10min" -n 50 | grep -q "vdesk-agent"
+            printf "[Unit]\nDescription=CI tick\n[Service]\nType=oneshot\nExecStart=/usr/bin/touch /tmp/ci-timer-ran\n" > /etc/systemd/system/ci-tick.service
+            printf "[Unit]\nDescription=CI tick timer\n[Timer]\nOnActiveSec=1\n[Install]\nWantedBy=multi-user.target\n" > /etc/systemd/system/ci-tick.timer
+            systemctl enable ci-tick.timer >/dev/null
+            for i in $(seq 1 24); do [ -f /tmp/ci-timer-ran ] && break; sleep 0.5; done
+            test -f /tmp/ci-timer-ran
+            systemctl disable ci-tick.timer >/dev/null
+            rm -f /etc/systemd/system/ci-tick.service /etc/systemd/system/ci-tick.timer /tmp/ci-timer-ran
+            echo TIMERS_JOURNAL_OK
+          '
 
       - name: Sandbox test (Chromium as vdesk, WITHOUT --no-sandbox)
         run: |

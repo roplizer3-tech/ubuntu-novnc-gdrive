@@ -417,7 +417,8 @@ mkdir -p /etc/systemd/system/multi-user.target.wants
 # legacy nginx/e2scrub units) and refresh the linker cache for new libraries.
 /system-init/scripts/fix-desktop-runtime.sh
 BACKUP_ENABLED_EFFECTIVE="${BACKUP_ENABLED:-true}"
-for unit in /system-init/units/*.service; do
+for unit in /system-init/units/*.service /system-init/units/*.timer; do
+  [ -f "$unit" ] || continue
   base="$(basename "$unit")"
   # Core units are managed by the image; always refresh them on boot.
   cp -af "$unit" "/etc/systemd/system/${base}"

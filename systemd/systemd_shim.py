@@ -254,6 +254,14 @@ def load_unit_config(unit: str, user_mode: bool = True, home: Optional[str] = No
         "delegate": False,
         "delegate_subgroup": "",
         "oom_policy": "stop",
+        # [Timer] (systemd timers, see systemd/timers.py)
+        "on_calendar": [],
+        "on_boot_sec": 0,
+        "on_active_sec": 0,
+        "on_unit_active_sec": 0,
+        "timer_unit": "",
+        "persistent": False,
+        "accuracy_usec": 60_000_000,
     }
 
     for p in [frag] + dropins:
@@ -321,6 +329,22 @@ def load_unit_config(unit: str, user_mode: bool = True, home: Optional[str] = No
                         cfg["exec_start"] = []
                     else:
                         cfg["exec_start"].append(_strip_exec_prefix(val))
+            elif section == "Timer":
+                if key == "OnCalendar":
+                    if val:
+                        cfg["on_calendar"].append(val)
+                elif key == "OnBootSec":
+                    cfg["on_boot_sec"] = parse_duration_usec(val, 0)
+                elif key == "OnActiveSec":
+                    cfg["on_active_sec"] = parse_duration_usec(val, 0)
+                elif key == "OnUnitActiveSec":
+                    cfg["on_unit_active_sec"] = parse_duration_usec(val, 0)
+                elif key == "Unit":
+                    cfg["timer_unit"] = val
+                elif key == "Persistent":
+                    cfg["persistent"] = val.lower() in ("1", "yes", "true", "on")
+                elif key == "AccuracySec":
+                    cfg["accuracy_usec"] = parse_duration_usec(val, 60_000_000)
             elif section == "Install":
                 if key == "WantedBy":
                     if val:
@@ -373,7 +397,18 @@ def write_unit_state(unit: str, state: Dict[str, Any], user_mode: bool = True) -
 
 
 def is_unit_active(unit: str, user_mode: bool = True) -> Tuple[bool, int, Dict[str, Any]]:
+    unit = normalize_unit_name(unit)
     st = read_unit_state(unit, user_mode=user_mode)
+    if unit.endswith(".timer"):
+        if st:
+            if st.get("manual_stop"):
+                return False, 0, st
+            if "active" in st:
+                return bool(st.get("active") and st.get("remain_active")), 0, st
+            # Scheduler state (armed by the watchdog): active (waiting).
+            return True, 0, st
+        # An enabled timer is armed automatically by the watchdog at boot.
+        return (is_unit_enabled(unit, user_mode=user_mode), 0, st)
     pid = int(st.get("pid") or 0)
     if pid > 0 and is_pid_alive(pid):
         return True, pid, st
@@ -439,6 +474,22 @@ def start_unit(unit: str, user_mode: bool = True, home: Optional[str] = None) ->
     cfg = load_unit_config(unit, user_mode=user_mode, home=h)
     if not cfg:
         return False, f"Unit {unit} not found."
+
+    if unit.endswith(".timer"):
+        # Timers are virtual units: the watchdog (systemd/timers.py) schedules
+        # the target; here we only track the armed/stopped state.
+        prev = read_unit_state(unit, user_mode=user_mode)
+        now_usec = int(time.time() * 1_000_000)
+        write_unit_state(unit, {
+            "pid": 0,
+            "active": True,
+            "remain_active": True,
+            "manual_stop": False,
+            "failed": False,
+            "armed_at_usec": prev.get("armed_at_usec") if not prev.get("manual_stop") and prev.get("armed_at_usec") else now_usec,
+            "started_at_usec": prev.get("started_at_usec") or now_usec,
+        }, user_mode=user_mode)
+        return True, ""
 
     active, existing_pid, _ = is_unit_active(unit, user_mode=user_mode)
     if active:
@@ -741,7 +792,7 @@ def list_all_units(user_mode: bool = True, home: Optional[str] = None) -> List[s
     for d in unit_search_paths(user_mode=user_mode, home=home):
         if os.path.isdir(d):
             for fname in os.listdir(d):
-                if not fname.endswith(".service"):
+                if not fname.endswith((".service", ".timer", ".target")):
                     continue
                 path = os.path.join(d, fname)
                 if os.path.isfile(path) or (os.path.islink(path) and os.readlink(path) == "/dev/null"):

@@ -1,0 +1,8 @@
+[Unit]
+Description=vdesk home backup (daily snapshot of /home)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vdesk backup create
+Nice=10

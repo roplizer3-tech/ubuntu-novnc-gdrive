@@ -29,7 +29,7 @@ jobs:
             bash -n "$f"
             echo "bash ok: $f"
           done
-          python3 -m py_compile tools/desktop_probe.py scripts/desktop_auth.py gateway/port_gateway.py vdesk/tools/ws_smoke.py vdesk/tools/clip_smoke.py vdesk/tools/vds3_smoke.py
+          python3 -m py_compile tools/desktop_probe.py scripts/desktop_auth.py gateway/port_gateway.py vdesk/tools/ws_smoke.py vdesk/tools/clip_smoke.py vdesk/tools/vds3_smoke.py systemd/timers.py scripts/journalctl
           echo "python ok"
           node --check vdesk/web/app.js
           node --check vdesk/web/i18n.js
@@ -44,7 +44,7 @@ jobs:
         run: |
           gcc --version | head -1
           gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /tmp/vdesk-agent vdesk/src/vdesk-agent.c \
-            -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"10.2.0"'
+            -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"10.3.0"'
           ls -la /tmp/vdesk-agent
 
       - name: Runtime smoke test under Xvfb

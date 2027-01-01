@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily vdesk home backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=false
+Unit=vdesk-backup.service
+
+[Install]
+WantedBy=multi-user.target
