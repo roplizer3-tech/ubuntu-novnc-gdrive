@@ -80,10 +80,15 @@ fi
 # Keyboard layout comes from /etc/default/keyboard (the setup wizard and
 # `localectl`-style tools write it). English gets Arabic as a second layout
 # with Alt+Shift toggling, like a real desktop.
-XKB_LAYOUT="$(grep -m1 '^XKBLAYOUT=' /etc/default/keyboard 2>/dev/null | cut -d= -f2 | tr -d '"')"
+XKB_LAYOUT="$(grep -m1 '^XKBLAYOUT=' /etc/default/keyboard 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
 if [ -n "$XKB_LAYOUT" ]; then
   case ",$XKB_LAYOUT," in
-    *,us,*) case ",$XKB_LAYOUT," in *,ar,*|*,ara,*) setxkbmap -layout "$XKB_LAYOUT" -option "grp:alt_shift_toggle" || true ;; *) setxkbmap -layout "${XKB_LAYOUT},ar" -option "grp:alt_shift_toggle" || true ;; esac ;;
+    *,us,*)
+      case ",$XKB_LAYOUT," in
+        *,ar,*|*,ara,*) setxkbmap -layout "$XKB_LAYOUT" -option "grp:alt_shift_toggle" || true ;;
+        *) setxkbmap -layout "${XKB_LAYOUT},ar" -option "grp:alt_shift_toggle" || true ;;
+      esac
+      ;;
     *) setxkbmap -layout "$XKB_LAYOUT" -option "grp:alt_shift_toggle" || true ;;
   esac
 else
