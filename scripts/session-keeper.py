@@ -88,6 +88,29 @@ def _env(display: str | None = None) -> dict:
     return env
 
 
+def _can_access(path: str, uid: int, gids: list[int]) -> bool:
+    """True when uid/gids can traverse and stat every component of path."""
+    if uid == 0:
+        return True
+    cur = "/"
+    for part in os.path.abspath(path).split("/")[1:]:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.stat(cur)
+        except OSError:
+            return False
+        mode = st.st_mode
+        if st.st_uid == uid:
+            ok = mode & 0o100
+        elif st.st_gid in gids:
+            ok = mode & 0o010
+        else:
+            ok = mode & 0o001
+        if not ok:
+            return False
+    return True
+
+
 def _desk_ids() -> tuple[int, int, list[int]] | None:
     """uid/gid/groups of the desktop user when the keeper runs as root."""
     if not DESK_USER:
@@ -527,6 +550,17 @@ def _restore(display: str | None = None) -> int:
         if cwd and not os.path.isdir(cwd):
             cwd = None
         ids = _desk_ids()
+        if ids is not None:
+            uid, gid, gids = ids
+            home = os.environ.get("HOME", "/home/" + DESK_USER)
+            if cwd and not _can_access(cwd, uid, gids):
+                # Old root-only cwd (e.g. /root after the v9 user switch):
+                # relaunch in the desktop home instead of failing.
+                cwd = None
+                cmd = [
+                    f"--working-directory={home}" if a.startswith("--working-directory") else a
+                    for a in cmd
+                ]
         try:
             if ids is not None:
                 uid, gid, gids = ids

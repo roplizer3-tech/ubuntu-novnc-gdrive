@@ -309,6 +309,7 @@ flowchart LR
 | فقدان حزم على 4G | تجمّد | FEC + NACK + keyframe cache + استئناف |
 | حجم الصورة | بطء النشر | طبقات قليلة، حزم أساسية فقط، Flatpak للتطبيقات |
 | الأمان (X11 `-ac`) | أي مستخدم محلي يرى العرض | Xauth + صلاحيات + 2FA + مراجعة دورية |
+| `apt install` لحزم تعتمد على systemd | تفشل لأن `/usr` رابط رمزي (فحص merged-/usr في preinst) | تعطيل Recommends افتراضياً (منفّذ في v9) + `vdesk install` يمرّر `--no-install-recommends` + توثيق القيد؛ الحل الجذري عند توفّر صلاحيات: merged-/usr حقيقي أو وضع systemd الكامل |
 
 ---
 
