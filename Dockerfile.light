@@ -201,6 +201,8 @@ RUN set -eux; \
     rm -f /etc/os-release; \
     printf 'PRETTY_NAME="vdesk OS 9.0 (Debian 13 base)"\nNAME="vdesk OS"\nVERSION_ID="9.0"\nVERSION="9.0 (trixie)"\nVERSION_CODENAME=trixie\nID=vdesk\nID_LIKE=debian\nDEBIAN_CODENAME=trixie\nHOME_URL="https://github.com/roplizer3-tech/ubuntu-novnc-gdrive"\n' > /etc/os-release; \
     chmod 644 /etc/os-release; \
+    printf 'APT::Install-Recommends "false";\nAPT::Install-Suggests "false";\n' > /etc/apt/apt.conf.d/99-vdesk-norecommends; \
+    chmod 644 /etc/apt/apt.conf.d/99-vdesk-norecommends; \
     chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py; \
     ln -sfn /system-init/bin/systemctl /usr/bin/systemctl; \
     ln -sfn /system-init/bin/busctl /usr/bin/busctl; \
