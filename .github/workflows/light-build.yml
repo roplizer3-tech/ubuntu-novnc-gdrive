@@ -110,7 +110,9 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium >/dev/null
+            if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium > /tmp/apt.log 2>&1; then
+              echo "apt install failed:"; tail -60 /tmp/apt.log; df -h / /persist || true; exit 1
+            fi
             # The session probe recorded whether this container can sandbox.
             test -f /run/user/1000/sandbox-mode
             echo "sandbox-mode=$(cat /run/user/1000/sandbox-mode)"
