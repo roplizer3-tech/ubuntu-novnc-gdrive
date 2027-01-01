@@ -254,27 +254,27 @@ jobs:
             curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/ | grep -q "clipHistory"
             curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/app.js | grep -q "/desk/bridge"
             echo "bridge-from-computer" > /tmp/bridge-upload.txt
-            curl -sf -b /tmp/cj -X POST --data-binary @/tmp/bridge-upload.txt "http://127.0.0.1:6080/desk/bridge/files/upload?path=%2Froot%2FDesktop&name=bridge-test.txt" | grep -q "\"ok\":true"
-            test -f /root/Desktop/bridge-test.txt
-            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files?path=%2Froot%2FDesktop" | grep -q "bridge-test.txt"
-            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files/download?path=%2Froot%2FDesktop%2Fbridge-test.txt" | grep -q "bridge-from-computer"
+            curl -sf -b /tmp/cj -X POST --data-binary @/tmp/bridge-upload.txt "http://127.0.0.1:6080/desk/bridge/files/upload?path=%2Fhome%2Fvdesk%2FDesktop&name=bridge-test.txt" | grep -q "\"ok\":true"
+            test -f /home/vdesk/Desktop/bridge-test.txt
+            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files?path=%2Fhome%2Fvdesk%2FDesktop" | grep -q "bridge-test.txt"
+            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files/download?path=%2Fhome%2Fvdesk%2FDesktop%2Fbridge-test.txt" | grep -q "bridge-from-computer"
             curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"text\":\"clip-test-123\"}" http://127.0.0.1:6080/desk/bridge/clipboard | grep -q "\"ok\":true"
             sleep 1
             curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/clipboard | grep -q "clip-test-123"
             # v8 chunked upload: init -> 2 chunks (out of order) -> finish
             head -c 1500000 /dev/urandom > /tmp/chunk-src.bin
-            init=$(curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"dir\":\"/root/Desktop\",\"name\":\"chunked.bin\",\"size\":1500000}" http://127.0.0.1:6080/desk/bridge/files/upload/init)
+            init=$(curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"dir\":\"/home/vdesk/Desktop\",\"name\":\"chunked.bin\",\"size\":1500000}" http://127.0.0.1:6080/desk/bridge/files/upload/init)
             uid=$(echo "$init" | python3 -c "import sys,json;print(json.load(sys.stdin)[\"id\"])")
             dd if=/tmp/chunk-src.bin bs=1048576 skip=0 count=1 of=/tmp/c0.bin 2>/dev/null
             dd if=/tmp/chunk-src.bin bs=1048576 skip=1 count=1 of=/tmp/c1.bin 2>/dev/null
             curl -sf -b /tmp/cj -X PUT --data-binary @/tmp/c1.bin "http://127.0.0.1:6080/desk/bridge/files/upload/chunk?id=$uid&offset=1048576" | grep -q "\"ok\":true"
             curl -sf -b /tmp/cj -X PUT --data-binary @/tmp/c0.bin "http://127.0.0.1:6080/desk/bridge/files/upload/chunk?id=$uid&offset=0" | grep -q "\"ok\":true"
             curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"id\":\"$uid\"}" http://127.0.0.1:6080/desk/bridge/files/upload/finish | grep -q "\"ok\":true"
-            cmp /tmp/chunk-src.bin /root/Desktop/chunked.bin
+            cmp /tmp/chunk-src.bin /home/vdesk/Desktop/chunked.bin
             # rename + download through Nginx X-Accel-Redirect
-            curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"path\":\"/root/Desktop/chunked.bin\",\"name\":\"chunked-renamed.bin\"}" http://127.0.0.1:6080/desk/bridge/files/rename | grep -q "\"ok\":true"
-            test -f /root/Desktop/chunked-renamed.bin
-            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files/download?path=%2Froot%2FDesktop%2Fchunked-renamed.bin" -o /tmp/dl.bin
+            curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"path\":\"/home/vdesk/Desktop/chunked.bin\",\"name\":\"chunked-renamed.bin\"}" http://127.0.0.1:6080/desk/bridge/files/rename | grep -q "\"ok\":true"
+            test -f /home/vdesk/Desktop/chunked-renamed.bin
+            curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files/download?path=%2Fhome%2Fvdesk%2FDesktop%2Fchunked-renamed.bin" -o /tmp/dl.bin
             cmp /tmp/chunk-src.bin /tmp/dl.bin
             grep -q "_files_internal" /etc/nginx/nginx.conf
             echo BRIDGE_OK
