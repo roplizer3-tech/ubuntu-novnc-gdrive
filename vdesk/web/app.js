@@ -1,9 +1,22 @@
 /*
- * vdesk web client — VDS1 protocol over WebSocket + WebCodecs H.264 decoder.
+ * vdesk web client — VDS2 protocol over WebSocket + WebCodecs H.264 decoder.
  * No third-party libraries. Input via XTest on the agent side.
+ * Strings go through t() (i18n.js) so the whole UI works in English and Arabic (RTL).
  */
 (() => {
   'use strict';
+
+  const i18n = window.VDSK_I18N || {
+    t: (text, vars) => {
+      if (!vars) return text;
+      return text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+    },
+    apply() {},
+    setLang() {},
+    lang: 'en',
+    languages: [{ code: 'en', label: 'English' }],
+  };
+  const t = i18n.t;
 
   const VDS = {
     WELCOME: 0x01,
@@ -70,10 +83,34 @@
     panelClose: $('panelClose'),
     tabs: Array.from(document.querySelectorAll('.seg-btn[data-tab]')),
     tabPanels: {
+      apps: $('tab-apps'),
       clipboard: $('tab-clipboard'),
       files: $('tab-files'),
       settings: $('tab-settings'),
     },
+    appsSearch: $('appsSearch'),
+    appsGrid: $('appsGrid'),
+    appsRefresh: $('appsRefresh'),
+    langGroup: $('langGroup'),
+    sysGrid: $('sysGrid'),
+    btnSetup: $('btnSetup'),
+    backupList: $('backupList'),
+    btnBackup: $('btnBackup'),
+    wizard: $('wizard'),
+    wizardStepLabel: $('wizardStepLabel'),
+    wizardClose: $('wizardClose'),
+    wizError: $('wizError'),
+    wizTz: $('wizTz'),
+    wizKb: $('wizKb'),
+    wizHost: $('wizHost'),
+    wizCur: $('wizCur'),
+    wizNew: $('wizNew'),
+    wizNew2: $('wizNew2'),
+    wizSummary: $('wizSummary'),
+    wizSkip: $('wizSkip'),
+    wizBack: $('wizBack'),
+    wizNext: $('wizNext'),
+    wizardSteps: Array.from(document.querySelectorAll('.wizard-step')),
     clipHistory: $('clipHistory'),
     clipClear: $('clipClear'),
     clipText: $('clipText'),
@@ -220,6 +257,11 @@
     uploads: [],
 
     palette: { open: false, index: 0, items: [] },
+
+    apps: { loaded: false, loading: false, list: [], filter: '' },
+    system: null,
+    backups: { items: [], running: false, timer: 0, last: null },
+    wizard: { open: false, step: 0, status: null },
   };
 
   function logWarn(...args) {
@@ -230,18 +272,19 @@
   function setStatus(kind, text) {
     const k = kind || (state.wsOpen && state.ready ? 'ok' : state.wsOpen ? 'wait' : 'warn');
     els.statusDot.className = 'dot ' + k;
-    els.statusText.textContent =
-      text || (state.wsOpen && state.ready ? 'Connected' : state.wsOpen ? 'Negotiating…' : 'Connecting…');
+    const fallback = state.wsOpen && state.ready ? 'Connected' : state.wsOpen ? 'Negotiating…' : 'Connecting…';
+    els.statusText.textContent = t(text || fallback);
     updateQualityPill();
   }
 
   function showVeil(title, text, withButton, buttonLabel) {
+    state.veil = { title: title || '', text: text || '', withButton: !!withButton, buttonLabel: buttonLabel || 'Reload' };
     els.veil.classList.remove('hidden');
-    els.veilTitle.textContent = title || '';
-    els.veilText.textContent = text || '';
+    els.veilTitle.textContent = t(title || '');
+    els.veilText.textContent = t(text || '');
     els.veilSpinner.style.display = withButton ? 'none' : '';
     els.veilBtn.classList.toggle('hidden', !withButton);
-    if (withButton) els.veilBtn.textContent = buttonLabel || 'Reload';
+    if (withButton) els.veilBtn.textContent = t(buttonLabel || 'Reload');
   }
 
   function hideVeil() {
@@ -1068,7 +1111,7 @@
     els.qualityPill.classList.add('g-' + q.cls);
     if (els.qualityRtt) els.qualityRtt.textContent = q.rtt ? Math.round(q.rtt) + ' ms' : '– ms';
     if (els.dashQuality) {
-      els.dashQuality.textContent = q.label;
+      els.dashQuality.textContent = t(q.label);
       els.dashQuality.style.color =
         q.cls === 'excellent' ? 'var(--ok)' : q.cls === 'good' ? 'var(--accent-3)' : q.cls === 'fair' ? 'var(--warn)' : 'var(--danger)';
     }
@@ -1207,7 +1250,7 @@
         els.filesList.textContent = '';
         const empty = document.createElement('div');
         empty.className = 'files-empty';
-        empty.textContent = 'Cannot read ' + (path || 'folder') + ' — ' + (e.message || 'unavailable');
+        empty.textContent = t('Cannot read {path} — {err}', { path: path || t('folder'), err: e.message || t('unavailable') });
         els.filesList.appendChild(empty);
       }
     } finally {
@@ -1264,7 +1307,7 @@
     if (!entries.length) {
       const empty = document.createElement('div');
       empty.className = 'files-empty';
-      empty.textContent = state.files.filter ? 'Nothing matches "' + state.files.filter + '"' : 'This folder is empty';
+      empty.textContent = state.files.filter ? t('Nothing matches "{q}"', { q: state.files.filter }) : t('This folder is empty');
       list.appendChild(empty);
       return;
     }
@@ -1342,12 +1385,14 @@
     if (!els.filesBulk) return;
     const n = state.files.selected.size;
     els.filesBulk.classList.toggle('hidden', n === 0);
-    if (els.filesBulkCount) els.filesBulkCount.textContent = n + ' selected';
+    if (els.filesBulkCount) els.filesBulkCount.textContent = t('{n} selected', { n: n });
   }
 
   async function deletePaths(paths, label) {
     if (!paths.length) return;
-    const msg = paths.length === 1 ? 'Delete "' + (label || basename(paths[0])) + '" from the desktop?' : 'Delete ' + paths.length + ' items from the desktop?';
+    const msg = paths.length === 1
+      ? t('Delete "{name}" from the desktop?', { name: label || basename(paths[0]) })
+      : t('Delete {n} items from the desktop?', { n: paths.length });
     if (!window.confirm(msg)) return;
     try {
       await bridgeFetch('/files/delete', {
@@ -1355,15 +1400,15 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths: paths }),
       });
-      toast('Deleted ' + paths.length + ' item' + (paths.length > 1 ? 's' : ''), 'ok');
+      toast(paths.length === 1 ? t('Deleted 1 item') : t('Deleted {n} items', { n: paths.length }), 'ok');
       loadFiles(state.files.path);
     } catch (e) {
-      toast('Delete failed: ' + (e.message || 'error'), 'err');
+      toast(t('Delete failed: {err}', { err: e.message || 'error' }), 'err');
     }
   }
 
   async function renameEntry(entry, full) {
-    const name = window.prompt('New name', entry.name);
+    const name = window.prompt(t('New name'), entry.name);
     if (!name || name === entry.name) return;
     try {
       await bridgeFetch('/files/rename', {
@@ -1371,15 +1416,15 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: full, name: name }),
       });
-      toast('Renamed to ' + name, 'ok');
+      toast(t('Renamed to {name}', { name: name }), 'ok');
       loadFiles(state.files.path);
     } catch (e) {
-      toast('Rename failed: ' + (e.message || 'error'), 'err');
+      toast(t('Rename failed: {err}', { err: e.message || 'error' }), 'err');
     }
   }
 
   async function createFolder() {
-    const name = window.prompt('Folder name');
+    const name = window.prompt(t('Folder name'));
     if (!name) return;
     try {
       await bridgeFetch('/files/mkdir', {
@@ -1387,10 +1432,10 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: joinPath(state.files.path || '', name) }),
       });
-      toast('Folder created', 'ok');
+      toast(t('Folder created'), 'ok');
       loadFiles(state.files.path);
     } catch (e) {
-      toast('Could not create folder', 'err');
+      toast(t('Could not create folder'), 'err');
     }
   }
 
@@ -1401,7 +1446,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    toast('Downloading ' + basename(path), 'ok');
+    toast(t('Downloading {name}', { name: basename(path) }), 'ok');
   }
 
   /* ---------------- chunked uploads ---------------- */
@@ -1527,7 +1572,7 @@
       task.sent = task.size;
       task.remotePath = fin.path;
       task.uploadId = '';
-      toast('Uploaded ' + task.name, 'ok');
+      toast(t('Uploaded {name}', { name: task.name }), 'ok');
       if (state.files.path === task.dir) loadFiles(state.files.path);
       setTimeout(() => {
         state.uploads = state.uploads.filter((u) => u !== task);
@@ -1546,7 +1591,7 @@
         } catch (err) { /* ignore */ }
         task.uploadId = '';
       }
-      toast('Upload failed: ' + task.name + ' — ' + task.error, 'err');
+      toast(t('Upload failed: {name} — {err}', { name: task.name, err: task.error }), 'err');
     } finally {
       renderUploads();
     }
@@ -1592,7 +1637,7 @@
       const pct = document.createElement('span');
       pct.className = 'upload-pct';
       const ratio = task.size > 0 ? Math.min(1, task.sent / task.size) : (task.status === 'done' ? 1 : 0);
-      pct.textContent = task.status === 'done' ? 'done' : task.status === 'error' ? 'failed' : task.status === 'cancelled' ? 'cancelled' : Math.round(ratio * 100) + '%';
+      pct.textContent = task.status === 'done' ? t('saved') : task.status === 'error' ? t('failed') : task.status === 'cancelled' ? t('cancelled') : Math.round(ratio * 100) + '%';
       top.appendChild(pct);
       if (task.status === 'uploading' || task.status === 'queued') {
         const cancel = document.createElement('button');
@@ -1625,7 +1670,7 @@
       } else if (task.status === 'error') {
         right.textContent = task.error;
       } else if (task.status === 'done') {
-        right.textContent = 'saved';
+        right.textContent = t('saved');
       }
       meta.appendChild(right);
       card.appendChild(meta);
@@ -1646,7 +1691,7 @@
     if (full.byteLength <= CLIPBOARD_MAX_BYTES) return full;
     const buf = new Uint8Array(CLIPBOARD_MAX_BYTES);
     const res = textEncoder.encodeInto(text, buf);
-    toast('Clipboard text is large — pasted the first 128 KB', 'warn');
+    toast(t('Clipboard text is large — pasted the first 128 KB'), 'warn');
     return buf.subarray(0, res.written);
   }
 
@@ -1697,7 +1742,7 @@
     clip.remote = text;
     clip.lastSyncAt = performance.now();
     writeLocalClipboard(text);
-    setClipStatus('Synced from desktop · ' + text.length + ' chars');
+    setClipStatus(t('Synced from desktop · {n} chars', { n: text.length }));
   }
 
   function finishPaste(text, keysym) {
@@ -1719,14 +1764,14 @@
       if (clip.paste !== paste) return;
       clip.paste = null;
       if (!navigator.clipboard || !navigator.clipboard.readText) {
-        toast('Clipboard is not available in this browser', 'warn');
+        toast(t('Clipboard is not available in this browser'), 'warn');
         finishPaste('', paste.keysym);
         return;
       }
       navigator.clipboard.readText().then(
         (text) => finishPaste(text || '', paste.keysym),
         () => {
-          toast('Browser blocked clipboard access — allow it for this site, then paste again', 'warn');
+          toast(t('Browser blocked clipboard access — allow it for this site, then paste again'), 'warn');
           finishPaste('', paste.keysym);
         }
       );
@@ -1769,11 +1814,11 @@
   function fmtAgo(ts) {
     if (!ts) return '';
     const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
-    if (s < 5) return 'just now';
-    if (s < 60) return s + 's ago';
-    if (s < 3600) return Math.floor(s / 60) + 'm ago';
-    if (s < 86400) return Math.floor(s / 3600) + 'h ago';
-    return Math.floor(s / 86400) + 'd ago';
+    if (s < 5) return t('just now');
+    if (s < 60) return t('{n}s ago', { n: s });
+    if (s < 3600) return t('{n}m ago', { n: Math.floor(s / 60) });
+    if (s < 86400) return t('{n}h ago', { n: Math.floor(s / 3600) });
+    return t('{n}d ago', { n: Math.floor(s / 86400) });
   }
 
   function setClipStatus(text) {
@@ -1788,7 +1833,7 @@
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'clip-empty';
-      empty.textContent = 'Copies from the desktop and from this browser will show up here.';
+      empty.textContent = t('Copies from the desktop and from this browser will show up here.');
       box.appendChild(empty);
       return;
     }
@@ -1805,7 +1850,7 @@
       meta.className = 'clip-meta';
       const src = document.createElement('span');
       src.className = 'clip-src ' + (item.src ? 'browser' : 'desktop');
-      src.textContent = item.src ? 'Browser' : 'Desktop';
+      src.textContent = item.src ? t('Browser') : t('Desktop');
       meta.appendChild(src);
       const size = document.createElement('span');
       size.textContent = fmtSize(item.len || 0);
@@ -1822,15 +1867,15 @@
       actions.className = 'clip-actions';
       const copy = document.createElement('button');
       copy.type = 'button';
-      copy.textContent = 'Copy';
-      copy.title = 'Put this back on the clipboard (desktop + computer)';
+      copy.textContent = t('Copy');
+      copy.title = t('Put this back on the clipboard (desktop + computer)');
       copy.addEventListener('click', () => pickClip(item, false));
       actions.appendChild(copy);
       const paste = document.createElement('button');
       paste.type = 'button';
       paste.className = 'primary-ghost';
-      paste.textContent = 'Paste';
-      paste.title = 'Paste into the focused desktop window';
+      paste.textContent = t('Paste');
+      paste.title = t('Paste into the focused desktop window');
       paste.addEventListener('click', () => pickClip(item, true));
       actions.appendChild(paste);
       card.appendChild(actions);
@@ -1855,26 +1900,26 @@
         }, 22);
       }, 70);
     }
-    toast(paste ? 'Pasted from history' : 'Copied from history', 'ok');
+    toast(paste ? t('Pasted from history') : t('Copied from history'), 'ok');
   }
 
   function sendComposerClipboard() {
     let text = els.clipText ? els.clipText.value : '';
     if (!text) {
-      toast('Nothing to send', 'warn');
+      toast(t('Nothing to send'), 'warn');
       return;
     }
     if (!sendClipboardSet(text)) {
-      toast('Not connected', 'err');
+      toast(t('Not connected'), 'err');
       return;
     }
-    setClipStatus('Sent to desktop · ' + text.length + ' chars');
-    toast('Sent to the desktop clipboard', 'ok');
+    setClipStatus(t('Sent to desktop · {n} chars', { n: text.length }));
+    toast(t('Sent to the desktop clipboard'), 'ok');
   }
 
   function clearClipHistory() {
     sendVds(VDS.CLIP_CLEAR, 0, 0, null);
-    toast('Clipboard history cleared', 'ok');
+    toast(t('Clipboard history cleared'), 'ok');
   }
 
   const QUALITY_PRESETS = {
@@ -1904,6 +1949,512 @@
     sendQuality();
   }
 
+  /* ---------------- applications (desktop launcher) ---------------- */
+
+  function appDisplayName(app) {
+    const lang = i18n.lang;
+    if (app.names && app.names[lang]) return app.names[lang];
+    return app.name || app.id || '';
+  }
+
+  function appDisplayComment(app) {
+    const lang = i18n.lang;
+    if (app.comments && app.comments[lang]) return app.comments[lang];
+    return app.comment || '';
+  }
+
+  async function loadApps(force) {
+    if (state.apps.loading) return;
+    if (state.apps.loaded && !force) {
+      renderApps();
+      return;
+    }
+    state.apps.loading = true;
+    if (els.appsGrid) {
+      els.appsGrid.textContent = '';
+      const loading = document.createElement('div');
+      loading.className = 'apps-empty';
+      loading.textContent = t('Loading apps…');
+      els.appsGrid.appendChild(loading);
+    }
+    try {
+      const data = await bridgeFetch('/apps');
+      state.apps.list = Array.isArray(data.apps) ? data.apps : [];
+      state.apps.loaded = true;
+    } catch (e) {
+      state.apps.list = [];
+    } finally {
+      state.apps.loading = false;
+      renderApps();
+    }
+  }
+
+  function renderApps() {
+    const grid = els.appsGrid;
+    if (!grid) return;
+    const q = (state.apps.filter || '').trim().toLowerCase();
+    const apps = (state.apps.list || []).filter((a) => {
+      if (!q) return true;
+      const names = Object.values(a.names || {}).join(' ');
+      return (a.name + ' ' + (a.comment || '') + ' ' + (a.id || '') + ' ' + names).toLowerCase().includes(q);
+    });
+    grid.textContent = '';
+    if (!apps.length) {
+      const empty = document.createElement('div');
+      empty.className = 'apps-empty';
+      empty.textContent = t('No applications found');
+      grid.appendChild(empty);
+      return;
+    }
+    for (const app of apps) {
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = 'app-tile';
+      tile.title = appDisplayComment(app) || app.name;
+      tile.dataset.app = app.id;
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'app-icon';
+      const fallback = document.createElement('span');
+      fallback.className = 'app-monogram';
+      fallback.textContent = appDisplayName(app).slice(0, 1).toUpperCase();
+      iconWrap.appendChild(fallback);
+      if (app.icon) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.loading = 'lazy';
+        img.src = BRIDGE_URL + '/apps/icon?name=' + encodeURIComponent(app.icon) + '&size=48';
+        img.addEventListener('load', () => { fallback.style.display = 'none'; });
+        img.addEventListener('error', () => { img.remove(); });
+        iconWrap.appendChild(img);
+      }
+      tile.appendChild(iconWrap);
+
+      const name = document.createElement('span');
+      name.className = 'app-name';
+      name.textContent = appDisplayName(app);
+      tile.appendChild(name);
+
+      tile.addEventListener('click', () => launchApp(app));
+      grid.appendChild(tile);
+    }
+  }
+
+  async function launchApp(app) {
+    try {
+      await bridgeFetch('/apps/launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: app.id }),
+      });
+      toast(t('Launching {name}…', { name: appDisplayName(app) }), 'ok');
+      closePanel();
+      try {
+        els.viewport.focus({ preventScroll: true });
+      } catch (e) { /* ignore */ }
+    } catch (e) {
+      toast(t('Could not launch {name}: {err}', { name: appDisplayName(app), err: e.message || 'error' }), 'err');
+    }
+  }
+
+  /* ---------------- system info + backups ---------------- */
+
+  function fmtUptime(sec) {
+    sec = Math.floor(Number(sec) || 0);
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d) return d + 'd ' + h + 'h';
+    if (h) return h + 'h ' + m + 'm';
+    return m + 'm';
+  }
+
+  function sysCell(label, value) {
+    const box = document.createElement('div');
+    const small = document.createElement('small');
+    small.textContent = t(label);
+    box.appendChild(small);
+    const b = document.createElement('b');
+    b.textContent = value == null || value === '' ? '–' : String(value);
+    box.appendChild(b);
+    return box;
+  }
+
+  async function loadSystemInfo() {
+    if (!els.sysGrid) return;
+    try {
+      state.system = await bridgeFetch('/system/info');
+    } catch (e) {
+      state.system = null;
+    }
+    renderSystemInfo();
+  }
+
+  function renderSystemInfo() {
+    const grid = els.sysGrid;
+    if (!grid) return;
+    const info = state.system;
+    grid.textContent = '';
+    if (!info) {
+      grid.appendChild(sysCell('System', t('Unavailable')));
+      return;
+    }
+    const disk = info.disk || {};
+    const mem = info.memory || {};
+    const sandbox = info.sandbox === 'userns' ? 'user namespaces'
+      : info.sandbox === 'suid' ? 'setuid helper'
+      : info.sandbox === 'none' ? t('Unavailable') : (info.sandbox || '–');
+    grid.appendChild(sysCell('Operating system', info.os));
+    grid.appendChild(sysCell('User', info.user + ' (' + info.uid + ')'));
+    grid.appendChild(sysCell('Hostname', info.hostname));
+    grid.appendChild(sysCell('Timezone', info.timezone));
+    grid.appendChild(sysCell('Keyboard', info.keyboard));
+    grid.appendChild(sysCell('Sandbox', sandbox));
+    grid.appendChild(sysCell('Disk', disk.total ? fmtSize(disk.used) + ' / ' + fmtSize(disk.total) : '–'));
+    grid.appendChild(sysCell('Memory', mem.total ? fmtSize(mem.total - mem.available) + ' / ' + fmtSize(mem.total) : '–'));
+    grid.appendChild(sysCell('Uptime', fmtUptime(info.uptime)));
+    grid.appendChild(sysCell('Image', info.image || '–'));
+    grid.appendChild(sysCell('Flatpak', info.flatpak ? t('Enabled') : t('Unavailable')));
+  }
+
+  async function loadBackups() {
+    if (!els.backupList) return;
+    try {
+      const data = await bridgeFetch('/backup');
+      state.backups.items = data.items || [];
+      state.backups.running = !!data.running;
+      state.backups.last = data.last || null;
+    } catch (e) {
+      state.backups.items = [];
+      state.backups.running = false;
+    }
+    renderBackups();
+    if (state.backups.running) scheduleBackupPoll();
+  }
+
+  function scheduleBackupPoll() {
+    if (state.backups.timer) return;
+    state.backups.timer = window.setTimeout(() => {
+      state.backups.timer = 0;
+      if (state.panelTab === 'settings') loadBackups();
+    }, 1500);
+  }
+
+  function renderBackups() {
+    const box = els.backupList;
+    if (!box) return;
+    box.textContent = '';
+    if (els.btnBackup) {
+      els.btnBackup.disabled = state.backups.running;
+      els.btnBackup.textContent = state.backups.running ? t('Backup running…') : t('Create backup');
+    }
+    const items = state.backups.items || [];
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'files-empty';
+      empty.textContent = t('No backups yet');
+      box.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'backup-row';
+      const name = document.createElement('span');
+      name.className = 'backup-name';
+      name.textContent = item.name;
+      name.title = item.name;
+      row.appendChild(name);
+      const meta = document.createElement('span');
+      meta.className = 'backup-meta';
+      meta.textContent = fmtSize(item.size) + ' · ' + fmtDate(item.mtime);
+      row.appendChild(meta);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'backup-del';
+      del.textContent = '✕';
+      del.title = t('Delete');
+      del.addEventListener('click', async () => {
+        if (!window.confirm(t('Delete {name}?', { name: item.name }))) return;
+        try {
+          await bridgeFetch('/backup/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: item.name }),
+          });
+          toast(t('Backup deleted'), 'ok');
+          loadBackups();
+        } catch (e) {
+          toast(t('Delete failed: {err}', { err: e.message || 'error' }), 'err');
+        }
+      });
+      row.appendChild(del);
+      box.appendChild(row);
+    }
+  }
+
+  async function createBackup() {
+    try {
+      await bridgeFetch('/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create' }),
+      });
+      toast(t('Backup started'), 'ok');
+      state.backups.running = true;
+      renderBackups();
+      scheduleBackupPoll();
+    } catch (e) {
+      toast(t('Backup failed: {err}', { err: e.message || 'error' }), 'err');
+    }
+  }
+
+  /* ---------------- setup wizard (first run) ---------------- */
+
+  const WIZ_TZ_COMMON = ['Africa/Cairo', 'Asia/Riyadh', 'Asia/Dubai', 'Europe/London', 'Europe/Paris',
+    'America/New_York', 'America/Los_Angeles', 'UTC'];
+  const KB_LABELS = {
+    us: 'English (US)', gb: 'English (UK)', ar: 'العربية', de: 'Deutsch', fr: 'Français', es: 'Español',
+    it: 'Italiano', pt: 'Português', nl: 'Nederlands', se: 'Svenska', no: 'Norsk', dk: 'Dansk', fi: 'Suomi',
+    pl: 'Polski', cz: 'Čeština', ru: 'Русский', tr: 'Türkçe', fa: 'فارسی', ur: 'اردو', he: 'עברית',
+    in: 'हिन्दी', jp: '日本語', kr: '한국어', cn: '中文', br: 'Português (BR)',
+  };
+
+  async function loadSetupStatus() {
+    try {
+      const data = await bridgeFetch('/setup/status');
+      state.wizard.status = data;
+      return data;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function fillWizard() {
+    const st = state.wizard.status;
+    if (!st) return;
+    if (els.wizTz) {
+      els.wizTz.textContent = '';
+      const zones = st.timezones && st.timezones.length ? st.timezones.slice() : WIZ_TZ_COMMON.slice();
+      const cur = (st.settings && st.settings.timezone) || 'UTC';
+      if (!zones.includes(cur)) zones.unshift(cur);
+      for (const zone of zones) {
+        const opt = document.createElement('option');
+        opt.value = zone;
+        opt.textContent = zone;
+        els.wizTz.appendChild(opt);
+      }
+      els.wizTz.value = cur;
+    }
+    if (els.wizKb) {
+      els.wizKb.textContent = '';
+      const kbs = st.keyboards && st.keyboards.length ? st.keyboards.slice() : Object.keys(KB_LABELS);
+      const cur = (st.settings && st.settings.keyboard) || 'us';
+      if (!kbs.includes(cur)) kbs.unshift(cur);
+      for (const kb of kbs) {
+        const opt = document.createElement('option');
+        opt.value = kb;
+        opt.textContent = kb + ' — ' + (KB_LABELS[kb] || kb);
+        els.wizKb.appendChild(opt);
+      }
+      els.wizKb.value = cur;
+    }
+    if (els.wizHost) els.wizHost.value = (st.settings && st.settings.hostname) || '';
+  }
+
+  function renderWizard() {
+    const wiz = state.wizard;
+    if (!els.wizard) return;
+    if (!wiz.open) {
+      els.wizard.classList.add('hidden');
+      return;
+    }
+    els.wizard.classList.remove('hidden');
+    els.wizardSteps.forEach((sec) => sec.classList.toggle('active', Number(sec.dataset.step) === wiz.step));
+    if (els.wizardStepLabel) {
+      els.wizardStepLabel.textContent = wiz.step >= 3 ? '' : t('Step {n} of {total}', { n: wiz.step + 1, total: 3 });
+    }
+    if (els.wizBack) els.wizBack.classList.toggle('hidden', wiz.step === 0);
+    if (els.wizSkip) els.wizSkip.classList.toggle('hidden', wiz.step >= 3);
+    if (els.wizNext) {
+      els.wizNext.textContent = wiz.step === 2 ? t('Finish') : wiz.step === 3 ? t('Done') : t('Next');
+    }
+    document.querySelectorAll('#wizard .lang-card').forEach((b) => {
+      b.classList.toggle('active', b.dataset.lang === i18n.lang);
+    });
+    if (wiz.step === 3) renderWizardSummary();
+  }
+
+  function renderWizardSummary() {
+    const box = els.wizSummary;
+    if (!box) return;
+    const st = state.wizard.status || {};
+    const s = st.settings || {};
+    const sys = st.system || {};
+    box.textContent = '';
+    const rows = [
+      ['Language', i18n.lang === 'ar' ? 'العربية' : 'English'],
+      ['Timezone', s.timezone || '–'],
+      ['Keyboard layout', s.keyboard || '–'],
+      ['Device name', s.hostname || '–'],
+      ['Operating system', sys.os || '–'],
+      ['User', sys.user || '–'],
+      ['Sandbox', sys.sandbox || '–'],
+    ];
+    for (const [label, value] of rows) {
+      const row = document.createElement('div');
+      const k = document.createElement('span');
+      k.textContent = t(label);
+      const v = document.createElement('b');
+      v.textContent = value;
+      row.appendChild(k);
+      row.appendChild(v);
+      box.appendChild(row);
+    }
+  }
+
+  function setWizardError(msg) {
+    if (!els.wizError) return;
+    els.wizError.textContent = msg || '';
+    els.wizError.classList.toggle('hidden', !msg);
+  }
+
+  async function openWizard(step) {
+    setWizardError('');
+    state.wizard.open = true;
+    state.wizard.step = step || 0;
+    if (!state.wizard.status) await loadSetupStatus();
+    fillWizard();
+    renderWizard();
+  }
+
+  function closeWizard(skip) {
+    state.wizard.open = false;
+    renderWizard();
+    if (skip) {
+      try { localStorage.setItem('vdesk.setup.skipped', '1'); } catch (e) { /* ignore */ }
+    }
+  }
+
+  async function wizardNext() {
+    const wiz = state.wizard;
+    if (wiz.step === 0) {
+      wiz.step = 1;
+      renderWizard();
+      return;
+    }
+    if (wiz.step === 1) {
+      setWizardError('');
+      if (els.wizNext) {
+        els.wizNext.disabled = true;
+        els.wizNext.textContent = t('Applying…');
+      }
+      try {
+        await bridgeFetch('/setup/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            language: i18n.lang,
+            timezone: els.wizTz ? els.wizTz.value : undefined,
+            keyboard: els.wizKb ? els.wizKb.value : undefined,
+            hostname: els.wizHost ? els.wizHost.value.trim() : undefined,
+          }),
+        });
+        state.wizard.status = await loadSetupStatus();
+        fillWizard();
+        toast(t('Applied'), 'ok');
+        wiz.step = 2;
+        renderWizard();
+      } catch (e) {
+        setWizardError(t('Could not apply settings') + ' — ' + (e.message || 'error'));
+      } finally {
+        if (els.wizNext) els.wizNext.disabled = false;
+        renderWizard();
+      }
+      return;
+    }
+    if (wiz.step === 2) {
+      const cur = els.wizCur ? els.wizCur.value : '';
+      const nw = els.wizNew ? els.wizNew.value : '';
+      const nw2 = els.wizNew2 ? els.wizNew2.value : '';
+      if (nw || nw2) {
+        if (nw.length < 4) {
+          setWizardError(t('Password too short (min 4 characters)'));
+          return;
+        }
+        if (nw !== nw2) {
+          setWizardError(t('Passwords do not match'));
+          return;
+        }
+        try {
+          await bridgeFetch('/setup/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ current: cur, new: nw }),
+          });
+          toast(t('Password changed'), 'ok');
+          if (els.wizCur) els.wizCur.value = '';
+          if (els.wizNew) els.wizNew.value = '';
+          if (els.wizNew2) els.wizNew2.value = '';
+        } catch (e) {
+          const msg = (e.message || '').includes('wrong_password')
+            ? t('Wrong current password')
+            : t('Could not apply settings') + ' — ' + (e.message || 'error');
+          setWizardError(msg);
+          return;
+        }
+      }
+      setWizardError('');
+      wiz.step = 3;
+      renderWizard();
+      return;
+    }
+    closeWizard(false);
+  }
+
+  function wizardBack() {
+    if (state.wizard.step > 0) {
+      state.wizard.step -= 1;
+      setWizardError('');
+      renderWizard();
+    }
+  }
+
+  async function maybeShowWizard() {
+    let skipped = false;
+    try { skipped = localStorage.getItem('vdesk.setup.skipped') === '1'; } catch (e) { /* ignore */ }
+    const status = await loadSetupStatus();
+    if (!status) return;
+    if (!status.configured && !skipped) openWizard(0);
+  }
+
+  function onLanguageChanged() {
+    if (els.langGroup) {
+      els.langGroup.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.lang === i18n.lang));
+    }
+    if (els.appsSearch) els.appsSearch.value = state.apps.filter || '';
+    renderClipHistory();
+    if (state.files.path || state.files.entries.length) {
+      renderCrumbs();
+      renderFiles();
+    }
+    updateBulkBar();
+    renderUploads();
+    renderApps();
+    renderSystemInfo();
+    renderBackups();
+    renderWizard();
+    if (state.palette.open) renderPalette();
+    if (state.fatal) setStatus('err', 'Unavailable');
+    else if (state.wsOpen && state.ready) setStatus('ok', 'Connected');
+    else if (state.wsOpen) setStatus('wait', 'Negotiating…');
+    else if (state.offline) setStatus('warn', 'Offline');
+    else setStatus('warn', 'Disconnected');
+    updateQualityPill();
+    if (state.veil && els.veil && !els.veil.classList.contains('hidden')) {
+      showVeil(state.veil.title, state.veil.text, state.veil.withButton, state.veil.buttonLabel);
+    }
+  }
+
   /* ---------------- panel + navigation ---------------- */
 
   function setActiveTab(name) {
@@ -1914,6 +2465,7 @@
       if (panel) panel.classList.toggle('active', key === name);
     });
     els.dockButtons.forEach((b) => b.classList.toggle('active', b.dataset.panel === name));
+    if (name === 'apps') loadApps(false);
     if (name === 'clipboard') renderClipHistory();
     if (name === 'files' && !state.files.path) {
       let start = '';
@@ -1923,6 +2475,8 @@
     if (name === 'settings') {
       updateQualityPill();
       drawGraph();
+      loadSystemInfo();
+      loadBackups();
     }
   }
 
@@ -2184,6 +2738,10 @@
         }
         if (isTypingTarget(e.target)) return;
         if (e.key === 'Escape') {
+          if (state.wizard.open) {
+            closeWizard(false);
+            return;
+          }
           if (state.palette.open) {
             closePalette();
             return;
@@ -2193,6 +2751,7 @@
             return;
           }
         }
+        if (state.wizard.open) return;
         if (!e.repeat && (e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyK') {
           e.preventDefault();
           openPalette();
@@ -2336,26 +2895,33 @@
   function paletteActions() {
     const items = [];
     const add = (label, hint, icon, run) => items.push({ label, hint, icon, run });
-    add('Open clipboard history', 'panel', 'clip', () => openPanel('clipboard', true));
-    add('Open files', 'panel', 'folder', () => openPanel('files', true));
-    add('Open settings & connection', 'panel', 'gear', () => openPanel('settings', true));
-    add('Reconnect now', 'connection', 'refresh', () => {
+    add(t('Open apps'), t('panel'), 'folder', () => openPanel('apps', true));
+    add(t('Open clipboard history'), t('panel'), 'clip', () => openPanel('clipboard', true));
+    add(t('Open files'), t('panel'), 'folder', () => openPanel('files', true));
+    add(t('Open settings & connection'), t('panel'), 'gear', () => openPanel('settings', true));
+    add(t('Reconnect now'), 'connection', 'refresh', () => {
       reconnectNow();
-      toast('Reconnecting…', 'ok');
+      toast(t('Reconnecting…'), 'ok');
     });
-    add('Toggle fullscreen', 'F11', 'expand', toggleFullscreen);
+    add(t('Toggle fullscreen'), 'F11', 'expand', toggleFullscreen);
+    add(t('Run setup wizard'), 'vdesk OS', 'gear', () => openWizard(0));
     for (const mode of ['auto', 'high', 'balanced', 'low']) {
-      add('Stream quality: ' + mode.charAt(0).toUpperCase() + mode.slice(1), 'stream', 'spark', () => {
+      const label = mode.charAt(0).toUpperCase() + mode.slice(1);
+      add(t('Stream quality: {mode}', { mode: t(label) }), t('stream'), 'spark', () => {
         setQualityMode(mode);
-        toast('Quality: ' + mode, 'ok');
+        toast(t('Quality: {mode}', { mode: t(label) }), 'ok');
       });
     }
-    add('Clear clipboard history', 'clipboard', 'trash', clearClipHistory);
-    add('Copy connection diagnostics', 'debug', 'copy', copyDiagnostics);
+    add(t('Clear clipboard history'), t('clipboard'), 'trash', clearClipHistory);
+    add(t('Copy connection diagnostics'), t('debug'), 'copy', copyDiagnostics);
+    for (const app of state.apps.list || []) {
+      const name = appDisplayName(app);
+      add(t('Launch {name}', { name: name }), t('Apps'), 'folder', () => launchApp(app));
+    }
     for (const item of state.clipboard.history || []) {
       const text = String(item.preview || '').replace(/\s+/g, ' ').trim();
-      const label = 'Paste: ' + (text.length > 46 ? text.slice(0, 46) + '…' : text || '(empty)');
-      add(label, item.src ? 'browser' : 'desktop', 'paste', () => pickClip(item, true));
+      const label = t('Paste: {text}', { text: text.length > 46 ? text.slice(0, 46) + '…' : text || '(empty)' });
+      add(label, item.src ? t('browser') : t('desktop'), 'paste', () => pickClip(item, true));
     }
     return items;
   }
@@ -2378,7 +2944,7 @@
       maxrateMbps: state.maxrateMbps,
     };
     const text = JSON.stringify(info, null, 2);
-    writeLocalClipboard(text).then(() => toast('Diagnostics copied to your clipboard', 'ok'));
+    writeLocalClipboard(text).then(() => toast(t('Diagnostics copied to your clipboard'), 'ok'));
   }
 
   function renderPalette() {
@@ -2393,7 +2959,7 @@
     if (!state.palette.items.length) {
       const empty = document.createElement('div');
       empty.className = 'palette-item';
-      empty.textContent = 'No matching command';
+      empty.textContent = t('No matching command');
       list.appendChild(empty);
       return;
     }
@@ -2552,6 +3118,37 @@
       })
     );
     if (els.panelClose) els.panelClose.addEventListener('click', closePanel);
+
+    // applications panel
+    if (els.appsSearch) {
+      els.appsSearch.addEventListener('input', () => {
+        state.apps.filter = els.appsSearch.value || '';
+        renderApps();
+      });
+    }
+    if (els.appsRefresh) els.appsRefresh.addEventListener('click', () => loadApps(true));
+
+    // language
+    if (els.langGroup) {
+      els.langGroup.querySelectorAll('button').forEach((b) => {
+        b.addEventListener('click', () => i18n.setLang(b.dataset.lang));
+      });
+    }
+    window.addEventListener('vdesk:lang', onLanguageChanged);
+
+    // system + backups + setup wizard
+    if (els.btnSetup) els.btnSetup.addEventListener('click', () => openWizard(0));
+    if (els.btnBackup) els.btnBackup.addEventListener('click', createBackup);
+    if (els.wizNext) els.wizNext.addEventListener('click', wizardNext);
+    if (els.wizBack) els.wizBack.addEventListener('click', wizardBack);
+    if (els.wizSkip) els.wizSkip.addEventListener('click', () => closeWizard(true));
+    if (els.wizardClose) els.wizardClose.addEventListener('click', () => closeWizard(false));
+    document.querySelectorAll('#wizard .lang-card').forEach((b) => {
+      b.addEventListener('click', () => {
+        i18n.setLang(b.dataset.lang);
+        renderWizard();
+      });
+    });
 
     // clipboard panel
     if (els.clipSend) els.clipSend.addEventListener('click', sendComposerClipboard);
@@ -2760,6 +3357,7 @@
   /* ---------------- init ---------------- */
 
   function init() {
+    if (window.VDSK_I18N) window.VDSK_I18N.apply();
     state.screenCtx = els.screen.getContext('2d', { alpha: false, desynchronized: true });
     state.cursorCtx = els.cursor.getContext('2d');
     fit();
@@ -2787,6 +3385,7 @@
       showVeil('Connecting to desktop…', 'Negotiating H.264 stream over WebSocket', false);
     }
     connect();
+    maybeShowWizard();
   }
 
   init();

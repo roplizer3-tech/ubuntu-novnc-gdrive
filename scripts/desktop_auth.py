@@ -10,6 +10,10 @@ Runs on 127.0.0.1:6084 behind Nginx:
 
 Credentials come from /run/secrets/auth.json (mode 600, regenerated at boot):
   {"password": "...", "cookie_secret": "<hex>"}
+or, after the user changes the password in the setup wizard, a PBKDF2 hash:
+  {"password_hash": "pbkdf2_sha256$<iterations>$<salt>$<hex>", "cookie_secret": "<hex>"}
+The file is re-read whenever its mtime changes, so a password change takes
+effect immediately without restarting the service.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import hashlib
 import hmac
 import html
 import json
+import os
 import sys
 import threading
 import time
@@ -26,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 6084
-AUTH_JSON = "/run/secrets/auth.json"
+AUTH_JSON = os.environ.get("VDESK_AUTH_JSON", "/run/secrets/auth.json")
 LOGIN_HTML = "/system-init/config/auth/login.html"
 
 COOKIE_NAME = "desktop_session"
@@ -35,10 +40,54 @@ FAILURE_WINDOW = 300
 MAX_FAILURES = 8
 LOCKOUT_SECONDS = 300
 
-with open(AUTH_JSON, "r", encoding="utf-8") as _fh:
-    _auth = json.load(_fh)
-PASSWORD: str = str(_auth["password"])
-COOKIE_SECRET: bytes = bytes.fromhex(str(_auth["cookie_secret"]))
+_auth_lock = threading.Lock()
+_auth_mtime = -1.0
+_auth_plain = ""
+_auth_hash = ""
+_cookie_secret = b""
+
+
+def _load_auth(force: bool = False) -> None:
+    """Read auth.json, reloading when it changes on disk."""
+    global _auth_mtime, _auth_plain, _auth_hash, _cookie_secret
+    try:
+        mtime = os.stat(AUTH_JSON).st_mtime
+    except OSError:
+        return
+    with _auth_lock:
+        if not force and mtime == _auth_mtime:
+            return
+        with open(AUTH_JSON, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        _auth_plain = str(data.get("password") or "")
+        _auth_hash = str(data.get("password_hash") or "")
+        _cookie_secret = bytes.fromhex(str(data["cookie_secret"]))
+        _auth_mtime = mtime
+
+
+def verify_password(candidate: str) -> bool:
+    """Check a password against the plaintext or PBKDF2 hash in auth.json."""
+    _load_auth()
+    if _auth_hash:
+        try:
+            algo, iters, salt, expected = _auth_hash.split("$", 3)
+            if algo != "pbkdf2_sha256":
+                return False
+            dk = hashlib.pbkdf2_hmac("sha256", candidate.encode("utf-8"), salt.encode("utf-8"), int(iters))
+            return hmac.compare_digest(dk.hex(), expected)
+        except (ValueError, TypeError):
+            return False
+    if not _auth_plain:
+        return False
+    return hmac.compare_digest(candidate, _auth_plain)
+
+
+def _secret() -> bytes:
+    _load_auth()
+    return _cookie_secret
+
+
+_load_auth(force=True)
 
 _failure_lock = threading.Lock()
 _failures: dict[str, list[float]] = {}
@@ -62,7 +111,7 @@ def _sanitize_next(value: str | None) -> str:
 
 def _make_token() -> str:
     expires = int(time.time()) + COOKIE_MAX_AGE
-    sig = hmac.new(COOKIE_SECRET, str(expires).encode("ascii"), hashlib.sha256).hexdigest()
+    sig = hmac.new(_secret(), str(expires).encode("ascii"), hashlib.sha256).hexdigest()
     return f"{expires}.{sig}"
 
 
@@ -76,7 +125,7 @@ def _valid_token(token: str | None) -> bool:
         return False
     if expires < int(time.time()):
         return False
-    expected = hmac.new(COOKIE_SECRET, expires_s.encode("ascii"), hashlib.sha256).hexdigest()
+    expected = hmac.new(_secret(), expires_s.encode("ascii"), hashlib.sha256).hexdigest()
     return hmac.compare_digest(sig, expected)
 
 
@@ -226,7 +275,7 @@ class AuthHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if hmac.compare_digest(password, PASSWORD):
+        if verify_password(password):
             _clear_failures(ip)
             cookie = (
                 f"{COOKIE_NAME}={_make_token()}; Path=/; Max-Age={COOKIE_MAX_AGE}; "

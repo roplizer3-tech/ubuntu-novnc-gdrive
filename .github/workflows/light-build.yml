@@ -64,7 +64,7 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v9.0.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v10.0.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
@@ -99,6 +99,15 @@ jobs:
             test -L /usr && test -L /var && test -L /tmp && test -L /root && test -L /opt && test -L /srv
             test ! -L /etc
             systemctl is-active etc-persist.service | grep -q active
+            # v10: distro CLI, Arabic/RTL assets, setup wizard, launcher
+            test -x /usr/local/bin/vdesk
+            vdesk version | grep -q "v10.0.0"
+            vdesk info | grep -q "vdesk OS"
+            vdesk apps | grep -qi "chromium\|terminal\|thunar"
+            vdesk sandbox | grep -q "sandbox-mode"
+            test -f /system-init/vdesk/web/i18n.js
+            grep -q "tab-apps" /system-init/vdesk/web/index.html
+            grep -q "wizard" /system-init/vdesk/web/index.html
             echo LIGHT_SMOKE_OK
           '
           docker exec ci-light bash -c 'grep -q "^BACKUP_ENABLED=.false.$" /run/secrets/telegram.env'
@@ -277,6 +286,25 @@ jobs:
             curl -sf -b /tmp/cj "http://127.0.0.1:6080/desk/bridge/files/download?path=%2Fhome%2Fvdesk%2FDesktop%2Fchunked-renamed.bin" -o /tmp/dl.bin
             cmp /tmp/chunk-src.bin /tmp/dl.bin
             grep -q "_files_internal" /etc/nginx/nginx.conf
+            # v10: app launcher, first-run setup, system info, backups
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/apps | grep -q "\"apps\""
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/setup/status | grep -q "\"configured\""
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/system/info | grep -q "\"kernel\""
+            curl -sf -b /tmp/cj http://127.0.0.1:6080/desk/bridge/backup | grep -q "\"items\""
+            curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"language\":\"ar\",\"timezone\":\"Africa/Cairo\",\"keyboard\":\"ar\"}" http://127.0.0.1:6080/desk/bridge/setup/apply | grep -q "\"ok\":true"
+            grep -q "Africa/Cairo" /etc/timezone
+            grep -q "XKBLAYOUT=\"ar\"" /etc/default/keyboard
+            grep -q "\"configured\": true" /persist/vdesk/setup.json
+            # password change: new password logs in, wrong current is rejected
+            curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"current\":\"citestpass\",\"new\":\"newpass123\"}" http://127.0.0.1:6080/desk/bridge/setup/password | grep -q "\"ok\":true"
+            test -f /persist/vdesk/auth.json
+            rm -f /tmp/cj2
+            code=$(curl -s -o /dev/null -w "%{http_code}" -c /tmp/cj2 -X POST -d "password=newpass123&next=/desk/" http://127.0.0.1:6080/login)
+            test "$code" = "302"
+            code=$(curl -s -o /dev/null -w "%{http_code}" -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"current\":\"bad\",\"new\":\"whatever\"}" http://127.0.0.1:6080/desk/bridge/setup/password)
+            test "$code" = "403"
+            # change it back so the persisted override matches VNC_PASSWORD
+            curl -sf -b /tmp/cj -X POST -H "Content-Type: application/json" -d "{\"current\":\"newpass123\",\"new\":\"citestpass\"}" http://127.0.0.1:6080/desk/bridge/setup/password | grep -q "\"ok\":true"
             echo BRIDGE_OK
           '
 
@@ -287,9 +315,15 @@ jobs:
             set -e
             grep -q "tab-clipboard" /system-init/vdesk/web/index.html
             grep -q "clipHistory" /system-init/vdesk/web/index.html
+            grep -q "tab-apps" /system-init/vdesk/web/index.html
+            grep -q "wizard" /system-init/vdesk/web/index.html
+            grep -q "i18n.js" /system-init/vdesk/web/index.html
             grep -q "CLIPBOARD_SET" /system-init/vdesk/web/app.js
             grep -q "CLIP_PICK" /system-init/vdesk/web/app.js
             grep -q "VDS.STATS" /system-init/vdesk/web/app.js
+            grep -q "VDSK_I18N" /system-init/vdesk/web/app.js
+            grep -q "tab-apps" /system-init/vdesk/web/index.html
+            grep -q "العربية" /system-init/vdesk/web/i18n.js
             echo UI_CLIPBOARD_OK
           '
           docker cp vdesk/tools/ws_smoke.py ci-light:/tmp/ws_smoke.py

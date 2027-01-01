@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# vdesk OS command line — a small distro-style front-end around apt, the
+# desktop session and the vdesk bridge.
+set -u
+
+VDESK_USER="${VDESK_USER:-vdesk}"
+VDESK_HOME="/home/${VDESK_USER}"
+BRIDGE="${VDESK_BRIDGE:-http://127.0.0.1:6095}"
+
+as_desktop() {
+  if [ "$(id -u)" = 0 ] && id "$VDESK_USER" >/dev/null 2>&1; then
+    local uid gid
+    uid=$(id -u "$VDESK_USER")
+    gid=$(id -g "$VDESK_USER")
+    setpriv --reuid="$uid" --regid="$gid" --init-groups env \
+      HOME="$VDESK_HOME" USER="$VDESK_USER" LOGNAME="$VDESK_USER" \
+      DISPLAY="${DISPLAY:-:1}" XDG_RUNTIME_DIR="/run/user/$uid" \
+      DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+      "$@"
+  else
+    "$@"
+  fi
+}
+
+cmd_help() {
+  cat <<'USAGE'
+vdesk OS — your Linux desktop in the cloud
+
+Usage: vdesk <command> [args]
+
+  info                  system summary (OS, user, disk, sandbox)
+  apps [query]          list installed desktop applications
+  launch <id>           start an application by its .desktop id
+  install <pkg...>      install packages with apt (no recommends)
+  search <term>         search the apt index
+  remove <pkg...>       remove packages
+  update                refresh apt and upgrade installed packages
+  sandbox               show the Chromium/Electron sandbox status
+  backup [list|create|restore <name>]
+  setup                 show the first-run setup status
+  version               print the image version
+USAGE
+}
+
+cmd_info() {
+  local pretty="" key=""
+  if [ -f /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    pretty="${PRETTY_NAME:-Linux}"
+  fi
+  key=$(grep -o '"[^"]*"' /etc/default/keyboard 2>/dev/null | head -1 | tr -d '"')
+  echo "OS:        ${pretty:-Linux}"
+  echo "Kernel:    $(uname -sr)"
+  echo "User:      $(id -un) (uid $(id -u))"
+  echo "Hostname:  $(hostname)"
+  echo "Timezone:  $(cat /etc/timezone 2>/dev/null || echo UTC)"
+  echo "Keyboard:  ${key:-us}"
+  echo "Image:     $(cat /system-init/.image_version 2>/dev/null || echo unknown)"
+  if [ -d /persist ]; then
+    echo "Disk:      $(df -h /persist | awk 'NR==2 {print $3" / "$2" ("$5" used)"}')"
+  fi
+  echo "Memory:    $(free -h 2>/dev/null | awk '/Mem:/ {print $3" / "$2}')"
+  echo "Sandbox:   $(cat "/run/user/$(id -u)/sandbox-mode" 2>/dev/null || echo unknown)"
+  echo "Flatpak:   $(command -v flatpak >/dev/null 2>&1 && echo installed || echo 'not installed')"
+}
+
+cmd_apps() {
+  local q="${1:-}" dir f name id
+  for dir in "$VDESK_HOME/.local/share/applications" /usr/share/applications /usr/local/share/applications; do
+    [ -d "$dir" ] || continue
+    for f in "$dir"/*.desktop; do
+      [ -f "$f" ] || continue
+      grep -q '^NoDisplay=true' "$f" && continue
+      grep -q '^Hidden=true' "$f" && continue
+      name=$(grep -m1 '^Name=' "$f" | cut -d= -f2-)
+      [ -z "$name" ] && continue
+      id=$(basename "$f" .desktop)
+      if [ -z "$q" ] || printf '%s %s' "$name" "$id" | grep -qi -- "$q"; then
+        printf '%-28s %s\n' "$id" "$name"
+      fi
+    done
+  done | sort -k2
+}
+
+cmd_launch() {
+  local id="${1:-}"
+  [ -z "$id" ] && { echo "usage: vdesk launch <id>" >&2; return 2; }
+  if command -v curl >/dev/null 2>&1 && curl -sf -X POST -H 'Content-Type: application/json' \
+      -d "{\"id\":\"$id\"}" "$BRIDGE/apps/launch" >/dev/null 2>&1; then
+    return 0
+  fi
+  as_desktop gtk-launch "$id" >/dev/null 2>&1 &
+}
+
+apt_run() {
+  DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends "$@"
+}
+
+cmd_backup() {
+  local sub="${1:-list}" name="${2:-}" archive out
+  case "$sub" in
+    list)
+      if [ -d /persist/backups ]; then
+        ls -lh /persist/backups/*.tar.* 2>/dev/null || echo "no backups yet"
+      else
+        echo "no backups yet"
+      fi
+      ;;
+    create)
+      if command -v curl >/dev/null 2>&1 && curl -sf -X POST -H 'Content-Type: application/json' \
+          -d '{"action":"create"}' "$BRIDGE/backup" >/dev/null 2>&1; then
+        echo "backup started"
+      else
+        mkdir -p /persist/backups
+        out="/persist/backups/home-$(date +%Y%m%d-%H%M%S).tar.gz"
+        tar -C / --exclude='home/*/.cache' --exclude='home/*/.local/share/Trash' -czf "$out" home && echo "backup: $out"
+      fi
+      ;;
+    restore)
+      [ -z "$name" ] && { echo "usage: vdesk backup restore <name>" >&2; return 2; }
+      archive="/persist/backups/$name"
+      [ -f "$archive" ] || { echo "backup not found: $name" >&2; return 1; }
+      echo "This replaces files in /home. Type 'yes' to continue:"
+      read -r answer
+      [ "$answer" = "yes" ] || { echo "cancelled"; return 1; }
+      tar -C / -xf "$archive"
+      chown -R "$(id -u "$VDESK_USER" 2>/dev/null || echo 0):$(id -g "$VDESK_USER" 2>/dev/null || echo 0)" /home 2>/dev/null || true
+      echo "restored $name"
+      ;;
+    *) echo "usage: vdesk backup [list|create|restore <name>]" >&2; return 2 ;;
+  esac
+}
+
+cmd_sandbox() {
+  local uid sb
+  uid=$(id -u "$VDESK_USER" 2>/dev/null || id -u)
+  echo "sandbox-mode: $(cat "/run/user/$uid/sandbox-mode" 2>/dev/null || echo unknown)"
+  for sb in /usr/lib/chromium/chrome-sandbox /opt/google/chrome/chrome-sandbox; do
+    [ -e "$sb" ] && ls -l "$sb"
+  done
+  [ -f /etc/chromium.d/50-vdesk-sandbox ] && echo "chromium hook: /etc/chromium.d/50-vdesk-sandbox"
+  return 0
+}
+
+cmd_setup() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -sf "$BRIDGE/setup/status" | python3 -m json.tool 2>/dev/null || echo "bridge not reachable"
+  else
+    echo "curl not installed"
+  fi
+}
+
+cmd="${1:-help}"
+shift || true
+case "$cmd" in
+  help|-h|--help) cmd_help ;;
+  info) cmd_info ;;
+  apps) cmd_apps "$@" ;;
+  launch) cmd_launch "$@" ;;
+  install) apt_run install "$@" ;;
+  remove|uninstall) apt_run remove "$@" ;;
+  search) apt-cache search "$@" ;;
+  update) apt-get update && apt_run upgrade ;;
+  sandbox) cmd_sandbox ;;
+  backup) cmd_backup "$@" ;;
+  setup) cmd_setup ;;
+  version) cat /system-init/.image_version 2>/dev/null || echo "vdesk OS" ;;
+  *) echo "vdesk: unknown command '$cmd'" >&2; cmd_help >&2; exit 2 ;;
+esac

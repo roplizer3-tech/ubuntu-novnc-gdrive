@@ -27,7 +27,7 @@ RUN set -eux; \
     mkdir -p /build; \
     gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /src/isolation/libcgroup_proc.c -ldl; \
     gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /src/vdesk/src/vdesk-agent.c \
-      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"9.0.0"'; \
+      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"10.0.0"'; \
     ls -l /build
 
 # ---------------------------------------------------------------------------
@@ -130,6 +130,10 @@ RUN set -eux; \
     cp /ctx/scripts/hostnamectl /system-init/bin/hostnamectl; \
     cp /ctx/scripts/timedatectl /system-init/bin/timedatectl; \
     cp /ctx/scripts/sys-status /system-init/bin/sys-status; \
+    cp /ctx/scripts/vdesk /system-init/bin/vdesk; \
+    chmod +x /system-init/bin/vdesk; \
+    mkdir -p /usr/local/bin; \
+    ln -sfn /system-init/bin/vdesk /usr/local/bin/vdesk; \
     cp /ctx/gateway/route /system-init/bin/route; \
     cp /ctx/isolation/cproc-sync.py /system-init/scripts/cproc-sync.py; \
     cp /ctx/scripts/service-watchdog.py /system-init/scripts/service-watchdog.py; \
@@ -185,7 +189,7 @@ RUN set -eux; \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v9.0.0-light" > /system-init/.image_version; \
+    echo "v10.0.0-light" > /system-init/.image_version; \
     groupadd -g 1000 vdesk 2>/dev/null || groupadd vdesk; \
     useradd -m -u 1000 -g vdesk -d /home/vdesk -s /bin/bash vdesk; \
     for grp in sudo audio video netdev plugdev dialout cdrom floppy scanner render input; do \
@@ -199,7 +203,7 @@ RUN set -eux; \
       [ -e "$sb" ] && chown root:root "$sb" && chmod 4755 "$sb" || true; \
     done; \
     rm -f /etc/os-release; \
-    printf 'PRETTY_NAME="vdesk OS 9.0 (Debian 13 base)"\nNAME="vdesk OS"\nVERSION_ID="9.0"\nVERSION="9.0 (trixie)"\nVERSION_CODENAME=trixie\nID=vdesk\nID_LIKE=debian\nDEBIAN_CODENAME=trixie\nHOME_URL="https://github.com/roplizer3-tech/ubuntu-novnc-gdrive"\n' > /etc/os-release; \
+    printf 'PRETTY_NAME="vdesk OS 10.0 (Debian 13 base)"\nNAME="vdesk OS"\nVERSION_ID="10.0"\nVERSION="10.0 (trixie)"\nVERSION_CODENAME=trixie\nID=vdesk\nID_LIKE=debian\nDEBIAN_CODENAME=trixie\nHOME_URL="https://github.com/roplizer3-tech/ubuntu-novnc-gdrive"\n' > /etc/os-release; \
     chmod 644 /etc/os-release; \
     printf 'APT::Install-Recommends "false";\nAPT::Install-Suggests "false";\n' > /etc/apt/apt.conf.d/99-vdesk-norecommends; \
     chmod 644 /etc/apt/apt.conf.d/99-vdesk-norecommends; \

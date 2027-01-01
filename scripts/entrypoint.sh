@@ -335,10 +335,22 @@ chown root:www-data /run/gateway/htpasswd
 chmod 640 /run/gateway/htpasswd
 
 printf '%s' "$VNC_PASS" | /usr/bin/python3 -c '
-import json, secrets, sys
+import json, os, secrets, sys
 pw = sys.stdin.read()
+data = {"password": pw, "cookie_secret": secrets.token_hex(32)}
+# A password changed in the setup wizard is stored hashed under /persist and
+# wins over the VNC_PASSWORD default on every boot.
+override = "/persist/vdesk/auth.json"
+try:
+    with open(override, "r", encoding="utf-8") as f:
+        saved = json.load(f)
+    if isinstance(saved.get("password_hash"), str) and saved["password_hash"]:
+        data.pop("password", None)
+        data["password_hash"] = saved["password_hash"]
+except (OSError, ValueError):
+    pass
 with open("/run/secrets/auth.json", "w", encoding="utf-8") as f:
-    json.dump({"password": pw, "cookie_secret": secrets.token_hex(32)}, f)
+    json.dump(data, f)
 '
 chmod 600 /run/secrets/auth.json
 
@@ -419,6 +431,33 @@ for unit in /system-init/units/*.service; do
   fi
   /system-init/bin/systemctl enable "$base" >/dev/null 2>&1 || true
 done
+
+# 6a. Re-apply first-run setup choices. The wizard stores them in
+# /persist/vdesk/setup.json; /etc/hostname is not part of the persisted /etc,
+# so the device name and timezone are restored explicitly on every boot.
+if [ -f /persist/vdesk/setup.json ]; then
+  eval "$(/usr/bin/python3 - <<'PY'
+import json, shlex
+try:
+    with open('/persist/vdesk/setup.json', 'r', encoding='utf-8') as fh:
+        data = json.load(fh)
+except Exception:
+    data = {}
+for key in ('hostname', 'timezone'):
+    value = data.get(key) or ''
+    if isinstance(value, str) and value:
+        print(f"SETUP_{key.upper()}={shlex.quote(value)}")
+PY
+)"
+  if [ -n "${SETUP_HOSTNAME:-}" ]; then
+    printf '%s\n' "$SETUP_HOSTNAME" > /etc/hostname 2>/dev/null || true
+    hostname "$SETUP_HOSTNAME" 2>/dev/null || true
+  fi
+  if [ -n "${SETUP_TIMEZONE:-}" ] && [ -f "/usr/share/zoneinfo/${SETUP_TIMEZONE}" ]; then
+    printf '%s\n' "$SETUP_TIMEZONE" > /etc/timezone 2>/dev/null || true
+    ln -sfn "/usr/share/zoneinfo/${SETUP_TIMEZONE}" /etc/localtime 2>/dev/null || true
+  fi
+fi
 
 # 6b. Apply the Miserable_Xfce look (config files + xfconf channels) before the
 # session starts, so xfconfd loads the theme settings on first run.

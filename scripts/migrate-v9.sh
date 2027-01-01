@@ -27,10 +27,10 @@ USER_GID="$(id -g "$USER_NAME")"
 
 # Distribution identity (also mirrored to the persisted /etc overlay).
 cat > /etc/os-release <<'OSR'
-PRETTY_NAME="vdesk OS 9.0 (Debian 13 base)"
+PRETTY_NAME="vdesk OS 10.0 (Debian 13 base)"
 NAME="vdesk OS"
-VERSION_ID="9.0"
-VERSION="9.0 (trixie)"
+VERSION_ID="10.0"
+VERSION="10.0 (trixie)"
 VERSION_CODENAME=trixie
 ID=vdesk
 ID_LIKE=debian

@@ -24,9 +24,9 @@
       </div>
     </div>
 
-    <button type="button" id="qualityPill" class="quality-pill" title="Connection quality — open the dashboard">
+    <button type="button" id="qualityPill" class="quality-pill" title="Connection quality — open the dashboard" data-i18n-title="Connection quality — open the dashboard">
       <i id="statusDot" class="dot wait"></i>
-      <span id="statusText">Connecting…</span>
+      <span id="statusText" data-i18n="Connecting…">Connecting…</span>
       <span class="quality-sep" aria-hidden="true"></span>
       <span id="qualityRtt" class="quality-rtt">– ms</span>
     </button>
@@ -39,96 +39,109 @@
     </div>
 
     <div class="actions">
-      <button type="button" id="btnPalette" class="btn icon-only" title="Command palette (Ctrl+K)" aria-label="Command palette">
+      <button type="button" id="btnPalette" class="btn icon-only" title="Command palette (Ctrl+K)" aria-label="Command palette" data-i18n-title="Command palette" data-i18n-aria="Command palette">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M9 21H5a2 2 0 0 1-2-2v-4M15 21h4a2 2 0 0 0 2-2v-4"></path><circle cx="12" cy="12" r="2.2"></circle></svg>
       </button>
-      <a id="btnLogout" class="btn danger" href="/logout" title="Sign out">
+      <a id="btnLogout" class="btn danger" href="/logout" title="Sign out" data-i18n-title="Sign out">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"></path></svg>
-        <span>Logout</span>
+        <span data-i18n="Logout">Logout</span>
       </a>
     </div>
   </header>
 
   <main id="stage">
     <div id="viewport" tabindex="0">
-      <canvas id="screen" width="1280" height="720" aria-label="Remote desktop"></canvas>
+      <canvas id="screen" width="1280" height="720" aria-label="Remote desktop" data-i18n-aria="Remote desktop"></canvas>
       <canvas id="cursor" aria-hidden="true"></canvas>
     </div>
     <div id="dropOverlay" class="drop-overlay hidden" aria-hidden="true">
       <div class="drop-card">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"></path></svg>
-        <strong>Drop files or folders to upload</strong>
-        <span>They go to the folder open in the Files panel</span>
+        <strong data-i18n="Drop files or folders to upload">Drop files or folders to upload</strong>
+        <span data-i18n="They go to the folder open in the Files panel">They go to the folder open in the Files panel</span>
       </div>
     </div>
   </main>
 
   <nav id="dock" aria-label="Desktop actions">
-    <button type="button" class="dock-btn" data-panel="clipboard" title="Clipboard history">
+    <button type="button" class="dock-btn" data-panel="apps" title="Applications" data-i18n-title="Applications">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.6"></rect><rect x="14" y="3" width="7" height="7" rx="1.6"></rect><rect x="3" y="14" width="7" height="7" rx="1.6"></rect><rect x="14" y="14" width="7" height="7" rx="1.6"></rect></svg>
+      <span data-i18n="Apps">Apps</span>
+    </button>
+    <button type="button" class="dock-btn" data-panel="clipboard" title="Clipboard history" data-i18n-title="Clipboard history">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"></rect><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"></path><path d="M9 12h6M9 16h4"></path></svg>
-      <span>Clipboard</span>
+      <span data-i18n="Clipboard">Clipboard</span>
     </button>
-    <button type="button" class="dock-btn" data-panel="files" title="File manager">
+    <button type="button" class="dock-btn" data-panel="files" title="File manager" data-i18n-title="File manager">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
-      <span>Files</span>
+      <span data-i18n="Files">Files</span>
     </button>
-    <button type="button" class="dock-btn" data-panel="settings" title="Settings & connection">
+    <button type="button" class="dock-btn" data-panel="settings" title="Settings & connection" data-i18n-title="Settings & connection">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
-      <span>Settings</span>
+      <span data-i18n="Settings">Settings</span>
     </button>
     <span class="dock-sep" aria-hidden="true"></span>
-    <button type="button" class="dock-btn" id="dockFull" title="Fullscreen (F11)">
+    <button type="button" class="dock-btn" id="dockFull" title="Fullscreen (F11)" data-i18n-title="Fullscreen (F11)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"></path></svg>
-      <span>Fullscreen</span>
+      <span data-i18n="Fullscreen">Fullscreen</span>
     </button>
   </nav>
 
   <aside id="panel" class="panel" aria-hidden="true">
     <div class="panel-head">
       <div class="seg" role="tablist">
-        <button type="button" class="seg-btn active" data-tab="clipboard" role="tab">Clipboard</button>
-        <button type="button" class="seg-btn" data-tab="files" role="tab">Files</button>
-        <button type="button" class="seg-btn" data-tab="settings" role="tab">Settings</button>
+        <button type="button" class="seg-btn active" data-tab="apps" role="tab" data-i18n="Apps">Apps</button>
+        <button type="button" class="seg-btn" data-tab="clipboard" role="tab" data-i18n="Clipboard">Clipboard</button>
+        <button type="button" class="seg-btn" data-tab="files" role="tab" data-i18n="Files">Files</button>
+        <button type="button" class="seg-btn" data-tab="settings" role="tab" data-i18n="Settings">Settings</button>
       </div>
-      <button type="button" id="panelClose" class="icon-btn" title="Close panel" aria-label="Close panel">✕</button>
+      <button type="button" id="panelClose" class="icon-btn" title="Close panel" aria-label="Close panel" data-i18n-title="Close panel" data-i18n-aria="Close panel">✕</button>
     </div>
 
-    <section class="tab-panel active" id="tab-clipboard">
+    <section class="tab-panel active" id="tab-apps">
+      <div class="apps-tools">
+        <input id="appsSearch" type="search" placeholder="Search apps…" data-i18n-placeholder="Search apps…" autocomplete="off">
+        <button type="button" id="appsRefresh" class="icon-btn" title="Refresh apps" data-i18n-title="Refresh apps">⟳</button>
+      </div>
+      <div id="appsGrid" class="apps-grid"></div>
+    </section>
+
+    <section class="tab-panel" id="tab-clipboard">
       <div class="clip-head">
-        <span class="clip-live"><i class="dot ok"></i>Direct Ctrl+C / Ctrl+V is always on</span>
-        <button type="button" id="clipClear" class="link-btn">Clear history</button>
+        <span class="clip-live"><i class="dot ok"></i><span data-i18n="Direct Ctrl+C / Ctrl+V is always on">Direct Ctrl+C / Ctrl+V is always on</span></span>
+        <button type="button" id="clipClear" class="link-btn" data-i18n="Clear history">Clear history</button>
       </div>
       <div id="clipHistory" class="clip-history"></div>
       <div class="clip-compose">
-        <textarea id="clipText" placeholder="Type or paste text here to send it to the desktop…" spellcheck="false"></textarea>
-        <button type="button" id="clipSend" class="primary">Send to desktop</button>
+        <textarea id="clipText" placeholder="Type or paste text here to send it to the desktop…" data-i18n-placeholder="Type or paste text here to send it to the desktop…" spellcheck="false"></textarea>
+        <button type="button" id="clipSend" class="primary" data-i18n="Send to desktop">Send to desktop</button>
       </div>
       <div id="clipStatus" class="muted small"></div>
     </section>
 
     <section class="tab-panel" id="tab-files">
       <div class="files-head">
-        <button type="button" id="filesUp" class="icon-btn" title="Parent folder">↑</button>
+        <button type="button" id="filesUp" class="icon-btn" title="Parent folder" data-i18n-title="Parent folder">↑</button>
         <nav id="filesCrumbs" class="crumbs" aria-label="Path"></nav>
-        <button type="button" id="filesRefresh" class="icon-btn" title="Refresh">⟳</button>
+        <button type="button" id="filesRefresh" class="icon-btn" title="Refresh" data-i18n-title="Refresh">⟳</button>
       </div>
       <div class="files-tools">
-        <button type="button" id="filesUpload" class="primary">Upload files</button>
-        <button type="button" id="filesUploadDir">Upload folder</button>
-        <button type="button" id="filesMkdir">New folder</button>
+        <button type="button" id="filesUpload" class="primary" data-i18n="Upload files">Upload files</button>
+        <button type="button" id="filesUploadDir" data-i18n="Upload folder">Upload folder</button>
+        <button type="button" id="filesMkdir" data-i18n="New folder">New folder</button>
       </div>
       <div class="files-filter">
-        <input id="filesSearch" type="search" placeholder="Filter this folder…" autocomplete="off">
+        <input id="filesSearch" type="search" placeholder="Filter this folder…" data-i18n-placeholder="Filter this folder…" autocomplete="off">
         <select id="filesSort" title="Sort">
-          <option value="name">Name</option>
-          <option value="size">Size</option>
-          <option value="mtime">Modified</option>
+          <option value="name" data-i18n="Name">Name</option>
+          <option value="size" data-i18n="Size">Size</option>
+          <option value="mtime" data-i18n="Modified">Modified</option>
         </select>
       </div>
       <div id="filesBulk" class="bulk hidden">
-        <span id="filesBulkCount">0 selected</span>
-        <button type="button" id="filesBulkDelete" class="danger-btn">Delete</button>
-        <button type="button" id="filesBulkClear">Clear</button>
+        <span id="filesBulkCount" data-i18n="0 selected">0 selected</span>
+        <button type="button" id="filesBulkDelete" class="danger-btn" data-i18n="Delete">Delete</button>
+        <button type="button" id="filesBulkClear" data-i18n="Clear">Clear</button>
       </div>
       <div id="uploads" class="uploads"></div>
       <div id="filesList" class="files-list"></div>
@@ -138,58 +151,126 @@
     </section>
 
     <section class="tab-panel" id="tab-settings">
-      <h3>Stream quality</h3>
-      <div class="seg" id="qualityGroup">
-        <button type="button" data-quality="auto" class="active">Auto</button>
-        <button type="button" data-quality="high">High</button>
-        <button type="button" data-quality="balanced">Balanced</button>
-        <button type="button" data-quality="low">Low</button>
+      <h3 data-i18n="Interface">Interface</h3>
+      <div class="seg" id="langGroup">
+        <button type="button" data-lang="en" class="active">English</button>
+        <button type="button" data-lang="ar">العربية</button>
       </div>
-      <label class="switch"><input type="checkbox" id="statsToggle" checked><span>Show live stats in the toolbar</span></label>
 
-      <h3>Connection</h3>
+      <h3 data-i18n="Stream quality">Stream quality</h3>
+      <div class="seg" id="qualityGroup">
+        <button type="button" data-quality="auto" class="active" data-i18n="Auto">Auto</button>
+        <button type="button" data-quality="high" data-i18n="High">High</button>
+        <button type="button" data-quality="balanced" data-i18n="Balanced">Balanced</button>
+        <button type="button" data-quality="low" data-i18n="Low">Low</button>
+      </div>
+      <label class="switch"><input type="checkbox" id="statsToggle" checked><span data-i18n="Show live stats in the toolbar">Show live stats in the toolbar</span></label>
+
+      <h3 data-i18n="Connection">Connection</h3>
       <div class="dash">
         <div class="dash-graph">
           <canvas id="graph" width="380" height="128"></canvas>
-          <div class="dash-legend"><span><i class="lg rtt"></i>RTT</span><span><i class="lg kbps"></i>Bitrate</span></div>
+          <div class="dash-legend"><span><i class="lg rtt"></i><span data-i18n="RTT">RTT</span></span><span><i class="lg kbps"></i><span data-i18n="Bitrate">Bitrate</span></span></div>
         </div>
         <div class="dash-grid">
-          <div><small>Quality</small><b id="dashQuality">–</b></div>
-          <div><small>Round trip</small><b id="dashRtt">–</b></div>
-          <div><small>Server fps</small><b id="dashSrvFps">–</b></div>
-          <div><small>Encode</small><b id="dashEnc">–</b></div>
-          <div><small>Send queue</small><b id="dashQueue">–</b></div>
-          <div><small>Transport</small><b id="dashTransport">WS · VDS2</b></div>
+          <div><small data-i18n="Quality">Quality</small><b id="dashQuality">–</b></div>
+          <div><small data-i18n="Round trip">Round trip</small><b id="dashRtt">–</b></div>
+          <div><small data-i18n="Server fps">Server fps</small><b id="dashSrvFps">–</b></div>
+          <div><small data-i18n="Encode">Encode</small><b id="dashEnc">–</b></div>
+          <div><small data-i18n="Send queue">Send queue</small><b id="dashQueue">–</b></div>
+          <div><small data-i18n="Transport">Transport</small><b id="dashTransport">WS · VDS2</b></div>
         </div>
       </div>
-      <button type="button" id="btnReconnect" class="btn wide">Reconnect now</button>
+      <button type="button" id="btnReconnect" class="btn wide" data-i18n="Reconnect now">Reconnect now</button>
       <dl class="info">
-        <dt>Resolution</dt><dd id="infoRes">–</dd>
-        <dt>Codec</dt><dd id="infoCodec">–</dd>
-        <dt>Agent</dt><dd id="infoAgent">–</dd>
-        <dt>Session</dt><dd id="infoSession">–</dd>
+        <dt data-i18n="Resolution">Resolution</dt><dd id="infoRes">–</dd>
+        <dt data-i18n="Codec">Codec</dt><dd id="infoCodec">–</dd>
+        <dt data-i18n="Agent">Agent</dt><dd id="infoAgent">–</dd>
+        <dt data-i18n="Session">Session</dt><dd id="infoSession">–</dd>
       </dl>
 
-      <h3>Shortcuts</h3>
+      <h3 data-i18n="System">System</h3>
+      <div class="dash-grid sys-grid" id="sysGrid"></div>
+      <button type="button" id="btnSetup" class="btn wide" data-i18n="Run setup wizard">Run setup wizard</button>
+
+      <h3 data-i18n="Backups">Backups</h3>
+      <div id="backupList" class="backup-list"></div>
+      <button type="button" id="btnBackup" class="btn wide" data-i18n="Create backup">Create backup</button>
+
+      <h3 data-i18n="Shortcuts">Shortcuts</h3>
       <ul class="shortcuts">
-        <li><kbd>Ctrl</kbd>+<kbd>K</kbd><span>Command palette</span></li>
-        <li><kbd>F11</kbd><span>Fullscreen</span></li>
-        <li><kbd>Ctrl</kbd>+<kbd>C</kbd><span>Copy from desktop → your computer</span></li>
-        <li><kbd>Ctrl</kbd>+<kbd>V</kbd><span>Paste your computer → desktop</span></li>
-        <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C/V</kbd><span>Terminal copy / paste</span></li>
-        <li><span class="plain">Drag &amp; drop</span><span>Upload files or folders</span></li>
+        <li><kbd>Ctrl</kbd>+<kbd>K</kbd><span data-i18n="Command palette">Command palette</span></li>
+        <li><kbd>F11</kbd><span data-i18n="Fullscreen">Fullscreen</span></li>
+        <li><kbd>Ctrl</kbd>+<kbd>C</kbd><span data-i18n="Copy from desktop → your computer">Copy from desktop → your computer</span></li>
+        <li><kbd>Ctrl</kbd>+<kbd>V</kbd><span data-i18n="Paste your computer → desktop">Paste your computer → desktop</span></li>
+        <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C/V</kbd><span data-i18n="Terminal copy / paste">Terminal copy / paste</span></li>
+        <li><span class="plain" data-i18n="Drag &amp; drop">Drag &amp; drop</span><span data-i18n="Upload files or folders">Upload files or folders</span></li>
       </ul>
     </section>
   </aside>
 
-  <div id="palette" class="palette hidden" role="dialog" aria-modal="true" aria-label="Command palette">
+  <div id="palette" class="palette hidden" role="dialog" aria-modal="true" aria-label="Command palette" data-i18n-aria="Command palette">
     <div class="palette-card">
       <div class="palette-input">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
-        <input id="paletteInput" type="text" placeholder="Type a command or search clipboard history…" autocomplete="off" spellcheck="false">
+        <input id="paletteInput" type="text" placeholder="Type a command or search clipboard history…" data-i18n-placeholder="Type a command or search clipboard history…" autocomplete="off" spellcheck="false">
       </div>
       <div id="paletteList" class="palette-list" role="listbox"></div>
-      <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> navigate</span><span><kbd>Enter</kbd> run</span><span><kbd>Esc</kbd> close</span></div>
+      <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="navigate">navigate</span></span><span><kbd>Enter</kbd> <span data-i18n="run">run</span></span><span><kbd>Esc</kbd> <span data-i18n="close">close</span></span></div>
+    </div>
+  </div>
+
+  <div id="wizard" class="wizard hidden" role="dialog" aria-modal="true" aria-label="Setup wizard">
+    <div class="wizard-card">
+      <div class="wizard-head">
+        <div class="wizard-brand">
+          <span class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2.5"></rect><path d="M8 21h8M12 17v4"></path></svg>
+          </span>
+          <div class="wizard-brand-text">
+            <strong>vdesk OS</strong>
+            <small id="wizardStepLabel"></small>
+          </div>
+        </div>
+        <button type="button" id="wizardClose" class="icon-btn" title="Close panel" data-i18n-title="Close panel">✕</button>
+      </div>
+      <div class="wizard-body">
+        <div id="wizError" class="wiz-error hidden" role="alert"></div>
+        <section class="wizard-step active" data-step="0">
+          <h2 data-i18n="Welcome to vdesk OS">Welcome to vdesk OS</h2>
+          <p class="muted" data-i18n="Let's set up your desktop">Let's set up your desktop</p>
+          <h3 data-i18n="Language">Language</h3>
+          <div class="lang-cards">
+            <button type="button" class="lang-card" data-lang="en"><b>English</b><span>English</span></button>
+            <button type="button" class="lang-card" data-lang="ar"><b>العربية</b><span>RTL · Arabic</span></button>
+          </div>
+        </section>
+        <section class="wizard-step" data-step="1">
+          <h2 data-i18n="Region & keyboard">Region &amp; keyboard</h2>
+          <p class="muted" data-i18n="Pick your timezone and keyboard layout">Pick your timezone and keyboard layout</p>
+          <label class="field"><span data-i18n="Timezone">Timezone</span><select id="wizTz"></select></label>
+          <label class="field"><span data-i18n="Keyboard layout">Keyboard layout</span><select id="wizKb"></select></label>
+          <label class="field"><span data-i18n="Device name">Device name</span><input id="wizHost" type="text" spellcheck="false" autocomplete="off"></label>
+        </section>
+        <section class="wizard-step" data-step="2">
+          <h2 data-i18n="Account">Account</h2>
+          <p class="muted" data-i18n="Leave blank to keep the current password">Leave blank to keep the current password</p>
+          <label class="field"><span data-i18n="Current password">Current password</span><input id="wizCur" type="password" autocomplete="current-password"></label>
+          <label class="field"><span data-i18n="New password">New password</span><input id="wizNew" type="password" autocomplete="new-password"></label>
+          <label class="field"><span data-i18n="Confirm password">Confirm password</span><input id="wizNew2" type="password" autocomplete="new-password"></label>
+        </section>
+        <section class="wizard-step" data-step="3">
+          <h2 data-i18n="Setup complete">Setup complete</h2>
+          <p class="muted" data-i18n="Your desktop is ready. You can change these settings later from Settings.">Your desktop is ready. You can change these settings later from Settings.</p>
+          <div id="wizSummary" class="wiz-summary"></div>
+        </section>
+      </div>
+      <div class="wizard-foot">
+        <button type="button" id="wizSkip" class="btn" data-i18n="Skip">Skip</button>
+        <span class="grow"></span>
+        <button type="button" id="wizBack" class="btn" data-i18n="Back">Back</button>
+        <button type="button" id="wizNext" class="primary" data-i18n="Next">Next</button>
+      </div>
     </div>
   </div>
 
@@ -198,13 +279,14 @@
       <div class="spinner" id="veilSpinner"></div>
       <h1 id="veilTitle">Connecting to desktop…</h1>
       <p id="veilText">Negotiating H.264 stream over WebSocket</p>
-      <button type="button" id="veilBtn" class="hidden">Reload</button>
+      <button type="button" id="veilBtn" class="hidden" data-i18n="Reload">Reload</button>
     </div>
   </div>
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <noscript><div class="noscript">vdesk requires JavaScript and WebCodecs (H.264) support.</div></noscript>
 </div>
+<script src="i18n.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>
