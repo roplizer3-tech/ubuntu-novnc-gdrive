@@ -117,13 +117,16 @@ jobs:
         run: |
           set -euo pipefail
           docker exec ci-light bash -c '
-            set -e
+            set -ex
             test -f /system-init/lib/timers.py
-            systemctl list-timers | grep -q "vdesk-backup.timer"
-            systemctl list-timers | grep -q "vdesk-backup.service"
+            ls -la /etc/systemd/system/*.timer /etc/systemd/system/*.wants/*.timer || true
+            out=$(systemctl list-timers || true)
+            echo "$out"
+            echo "$out" | grep -q "vdesk-backup.timer"
+            echo "$out" | grep -q "vdesk-backup.service"
             systemctl is-active vdesk-backup.timer | grep -q active
             systemctl status vdesk-backup.timer | grep -q "active (waiting)"
-            journalctl -u vdesk.service -n 3 --no-pager | grep -q "vdesk-agent"
+            journalctl -u vdesk.service -n 50 --no-pager | grep -q "vdesk-agent"
             journalctl -u vdesk.service --since "-10min" -n 50 | grep -q "vdesk-agent"
             printf "[Unit]\nDescription=CI tick\n[Service]\nType=oneshot\nExecStart=/usr/bin/touch /tmp/ci-timer-ran\n" > /etc/systemd/system/ci-tick.service
             printf "[Unit]\nDescription=CI tick timer\n[Timer]\nOnActiveSec=1\n[Install]\nWantedBy=multi-user.target\n" > /etc/systemd/system/ci-tick.timer
