@@ -142,6 +142,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=6090)
+    ap.add_argument("--display", default=os.environ.get("DISPLAY", ":1"),
+                    help="accepted for compatibility; frames are generated with KEYFRAME_REQ")
     args = ap.parse_args()
 
     # ---- client A: handshake, framing, channels ----
