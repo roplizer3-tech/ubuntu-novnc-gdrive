@@ -8,7 +8,9 @@ Verifies the v3 16-byte frame header and the C1 features end to end:
     without waiting for the encoder
   * ACK is accepted and reported in STATS
   * session resume: after an abrupt disconnect the agent replays every frame
-    the client missed (contiguous seqs) and marks the session resumed
+    the client missed (contiguous seqs) and marks the session resumed; frames
+    are generated with KEYFRAME_REQ so the test needs no visible X changes
+    (works inside a full XFCE session where the root window is covered)
   * NACK + PING/PONG keep working after resume
 
 Usage: python3 vdesk/tools/vds3_smoke.py [--host 127.0.0.1] [--port 6090] [--display :1]
@@ -19,7 +21,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import socket
 import struct
 import subprocess
@@ -137,28 +138,10 @@ class V3Client:
         self.ws.close()
 
 
-def set_screen(display: str, color: str):
-    """Cause visible damage on the X display.
-
-    xrefresh maps a full-screen window with the given colour for a moment:
-    unlike xsetroot it is visible above a desktop (xfdesktop draws its own
-    wallpaper), so the agent always sees real damage in a full session too.
-    """
-    env = dict(os.environ, DISPLAY=display)
-    if shutil.which("xrefresh"):
-        res = subprocess.run(["xrefresh", "-solid", color], env=env,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-        if res.returncode == 0:
-            return
-    subprocess.run(["xsetroot", "-solid", color], env=env,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=6090)
-    ap.add_argument("--display", default=os.environ.get("DISPLAY", ":1"))
     args = ap.parse_args()
 
     # ---- client A: handshake, framing, channels ----
@@ -224,22 +207,19 @@ def main() -> int:
         raise SmokeError("cached IDR payload differs from the original")
 
     # ---- session resume: miss frames while disconnected ----
+    # KEYFRAME_REQ makes the agent encode on demand, so this works on a static
+    # screen and inside a full desktop session (no visible damage required).
     last_seen = a.last_seq
-    for color in ("#112233", "#334455", "#556677"):
-        set_screen(args.display, color)
-        time.sleep(0.28)
-    b.drain(0.4)
-    if b.last_seq <= last_seen:
-        raise SmokeError(f"no frames produced by screen changes (last={b.last_seq}, a={last_seen})")
     a.close_abrupt()
     time.sleep(0.3)
-    for color in ("#778899", "#99aabb", "#bbccdd"):
-        set_screen(args.display, color)
-        time.sleep(0.28)
-    b.drain(0.5)
+    for _ in range(3):
+        b.send_v3(0x12)  # KEYFRAME_REQ
+        time.sleep(0.22)
+        b.drain(0.15)
+    b.drain(0.4)
     missed_upto = b.last_seq
     if missed_upto <= last_seen:
-        raise SmokeError("no frames were sent while the client was away")
+        raise SmokeError(f"no frames were sent while the client was away (last_seen={last_seen}, b={missed_upto})")
 
     a2 = V3Client(args.host, args.port)
     a2.hello(3, resume={"session": session, "seq": last_seen})

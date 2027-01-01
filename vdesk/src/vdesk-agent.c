@@ -135,10 +135,10 @@ enum {
  * gets the cached IDR + GOP immediately and a reconnecting client can resume
  * without a new keyframe. */
 #define FRAME_RING_MAX 300
-#define FRAME_RING_BYTES (8 * 1024 * 1024)
-#define FRAME_MAX_CACHE (2 * 1024 * 1024)
-#define IDR_CACHE_MAX (6 * 1024 * 1024)
-#define REPLAY_MAX_BYTES (2 * 1024 * 1024)
+#define FRAME_RING_BYTES (12 * 1024 * 1024)
+#define FRAME_MAX_CACHE (3 * 1024 * 1024)
+#define IDR_CACHE_MAX (8 * 1024 * 1024)
+#define REPLAY_MAX_BYTES (3 * 1024 * 1024)
 #define REPLAY_MAX_FRAMES 240
 #define REPLAY_GRACE_MS 1500
 #define VDS_FLAG_KEY 0x01
