@@ -1,0 +1,8 @@
+# vdesk OS: when the container kernel cannot sandbox (no user namespaces and
+# no CAP_SYS_ADMIN for the setuid helper), Chromium refuses to start unless it
+# is given --no-sandbox. The desktop session records the capability in
+# $XDG_RUNTIME_DIR/sandbox-mode; on hosts that allow sandboxing nothing is
+# added and the sandbox stays on.
+if [ "$(cat "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/sandbox-mode" 2>/dev/null)" = "none" ]; then
+  export CHROMIUM_FLAGS="${CHROMIUM_FLAGS:-} --no-sandbox"
+fi

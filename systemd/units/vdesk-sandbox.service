@@ -1,0 +1,14 @@
+[Unit]
+Description=vdesk sandbox helper (keeps Chromium/Electron chrome-sandbox setuid)
+After=local-fs.target
+
+[Service]
+Type=simple
+Environment=VDESK_USER=vdesk
+Environment=VDESK_HOME=/home/vdesk
+ExecStart=/usr/bin/python3 /system-init/scripts/sandbox-fixer.py
+Restart=always
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target

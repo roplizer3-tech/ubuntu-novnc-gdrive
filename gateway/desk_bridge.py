@@ -40,7 +40,7 @@ PORT = int(os.environ.get("DESK_BRIDGE_PORT", "6095"))
 DISPLAY = os.environ.get("DISPLAY", ":1")
 HOME = os.environ.get("HOME", "/root")
 XCLIP = os.environ.get("XCLIP_BIN", "xclip")
-DEFAULT_DIR = os.path.join(HOME, "Desktop")
+DEFAULT_DIR = os.environ.get("DESK_BRIDGE_DEFAULT_DIR") or os.path.join(HOME, "Desktop")
 MAX_CLIPBOARD = 4 * 1024 * 1024  # 4 MiB of text is plenty
 PROTECTED = {"/", HOME, "/persist", "/etc", "/usr", "/var", "/home", "/tmp", "/boot"}
 # Nginx serves the actual bytes for downloads via an internal X-Accel-Redirect

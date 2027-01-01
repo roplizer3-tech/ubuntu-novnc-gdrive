@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Apply the Miserable_Xfce (Serenade) look to the root session.
+# Apply the Miserable_Xfce (Serenade) look to the desktop user session.
 #
-#   apply-miserable-ui.sh files     -> copy themes/icons/fonts/config into /root
+#   apply-miserable-ui.sh files     -> copy themes/icons/fonts/config into $HOME
 #   apply-miserable-ui.sh settings  -> apply xfconf settings (needs the session bus)
 #
 # Assets are staged in /system-init/ui/miserable by the image build; nothing is
@@ -9,7 +9,9 @@
 set -euo pipefail
 
 SRC="/system-init/ui/miserable"
-ROOT="/root"
+# Target home: the desktop user by default (the script is run as root at boot
+# with HOME=/home/vdesk, or as vdesk inside the session).
+ROOT="${VDESK_HOME:-${HOME:-/root}}"
 
 case "${1:-settings}" in
   files)

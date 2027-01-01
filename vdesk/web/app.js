@@ -1219,7 +1219,7 @@
     const box = els.filesCrumbs;
     if (!box) return;
     box.textContent = '';
-    const path = state.files.path || '/root/Desktop';
+    const path = state.files.path || '/';
     const root = document.createElement('button');
     root.type = 'button';
     root.className = 'crumb';
@@ -1385,7 +1385,7 @@
       await bridgeFetch('/files/mkdir', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: joinPath(state.files.path || '/root/Desktop', name) }),
+        body: JSON.stringify({ path: joinPath(state.files.path || '', name) }),
       });
       toast('Folder created', 'ok');
       loadFiles(state.files.path);
@@ -1409,7 +1409,7 @@
   function uploadFiles(fileList, baseDir) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
-    const dir = baseDir || state.files.path || '/root/Desktop';
+    const dir = baseDir || state.files.path || '';
     for (const file of files) {
       const task = {
         uid: 'u' + Math.random().toString(36).slice(2, 9),
@@ -1916,8 +1916,8 @@
     els.dockButtons.forEach((b) => b.classList.toggle('active', b.dataset.panel === name));
     if (name === 'clipboard') renderClipHistory();
     if (name === 'files' && !state.files.path) {
-      let start = '/root/Desktop';
-      try { start = localStorage.getItem('vdesk.files.path') || start; } catch (e) { /* ignore */ }
+      let start = '';
+      try { start = localStorage.getItem('vdesk.files.path') || ''; } catch (e) { /* ignore */ }
       loadFiles(start);
     }
     if (name === 'settings') {
@@ -2566,7 +2566,7 @@
     }
 
     // files panel
-    if (els.filesRefresh) els.filesRefresh.addEventListener('click', () => loadFiles(state.files.path || '/root/Desktop'));
+    if (els.filesRefresh) els.filesRefresh.addEventListener('click', () => loadFiles(state.files.path || ''));
     if (els.filesUp) {
       els.filesUp.addEventListener('click', () => {
         if (state.files.parent) loadFiles(state.files.parent);

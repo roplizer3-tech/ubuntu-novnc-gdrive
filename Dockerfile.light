@@ -27,7 +27,7 @@ RUN set -eux; \
     mkdir -p /build; \
     gcc -shared -fPIC -O2 -Wall -o /build/libcgroup_proc.so /src/isolation/libcgroup_proc.c -ldl; \
     gcc -O2 -pipe -Wall -Wextra -Wno-unused-parameter -o /build/vdesk-agent /src/vdesk/src/vdesk-agent.c \
-      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"8.0.0"'; \
+      -lx264 -llz4 -lX11 -lXext -lXdamage -lXfixes -lXtst -lpthread -lm -DVDESK_VERSION='"9.0.0"'; \
     ls -l /build
 
 # ---------------------------------------------------------------------------
@@ -149,10 +149,15 @@ RUN set -eux; \
     cp /ctx/scripts/session-keeper.py /system-init/scripts/session-keeper.py; \
     cp /ctx/scripts/apply-miserable-ui.sh /system-init/scripts/apply-miserable-ui.sh; \
     cp /ctx/scripts/ui-guard.py /system-init/scripts/ui-guard.py; \
+    cp /ctx/scripts/sandbox-fixer.py /system-init/scripts/sandbox-fixer.py; \
+    cp /ctx/scripts/migrate-v9.sh /system-init/scripts/migrate-v9.sh; \
     cp /ctx/gateway/nginx.conf.template /system-init/gateway/nginx.conf.template; \
     cp /ctx/gateway/port_gateway.py /system-init/gateway/port_gateway.py; \
     cp /ctx/gateway/desk_bridge.py /system-init/gateway/desk_bridge.py; \
     cp /ctx/config/auth/login.html /system-init/config/auth/login.html; \
+    mkdir -p /etc/chromium.d; \
+    cp /ctx/config/chromium/50-vdesk-sandbox /etc/chromium.d/50-vdesk-sandbox; \
+    chmod 644 /etc/chromium.d/50-vdesk-sandbox; \
     (curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
       "https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/7dcf94d769a17edb2a5a0e4642e4c4276cb0476a/files/docker/systemctl3.py" \
       -o /system-init/bin/systemctl3-core.py \
@@ -180,7 +185,22 @@ RUN set -eux; \
         /etc/systemd/system/sockets.target.wants /etc/systemd/system/timers.target.wants \
         /etc/systemd/system/sysinit.target.wants /etc/systemd/system/local-fs.target.wants \
         /etc/systemd/system/display-manager.service; \
-    echo "v8.0.0-light" > /system-init/.image_version; \
+    echo "v9.0.0-light" > /system-init/.image_version; \
+    groupadd -g 1000 vdesk 2>/dev/null || groupadd vdesk; \
+    useradd -m -u 1000 -g vdesk -d /home/vdesk -s /bin/bash vdesk; \
+    for grp in sudo audio video netdev plugdev dialout cdrom floppy scanner render input; do \
+      getent group "$grp" >/dev/null 2>&1 && usermod -aG "$grp" vdesk || true; \
+    done; \
+    printf 'vdesk ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/vdesk; \
+    chmod 440 /etc/sudoers.d/vdesk; \
+    mkdir -p /home/vdesk/Desktop /home/vdesk/Documents /home/vdesk/Downloads /home/vdesk/Pictures; \
+    chown -R 1000:1000 /home/vdesk; \
+    for sb in /usr/lib/chromium/chrome-sandbox /opt/google/chrome/chrome-sandbox; do \
+      [ -e "$sb" ] && chown root:root "$sb" && chmod 4755 "$sb" || true; \
+    done; \
+    rm -f /etc/os-release; \
+    printf 'PRETTY_NAME="vdesk OS 9.0 (Debian 13 base)"\nNAME="vdesk OS"\nVERSION_ID="9.0"\nVERSION="9.0 (trixie)"\nVERSION_CODENAME=trixie\nID=vdesk\nID_LIKE=debian\nDEBIAN_CODENAME=trixie\nHOME_URL="https://github.com/roplizer3-tech/ubuntu-novnc-gdrive"\n' > /etc/os-release; \
+    chmod 644 /etc/os-release; \
     chmod +x /system-init/scripts/* /system-init/bin/* /system-init/gateway/port_gateway.py; \
     ln -sfn /system-init/bin/systemctl /usr/bin/systemctl; \
     ln -sfn /system-init/bin/busctl /usr/bin/busctl; \

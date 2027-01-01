@@ -21,7 +21,9 @@ import time
 
 CGROUP_CPU_STAT = "/sys/fs/cgroup/cpu.stat"
 PROFILE_FILE = "/run/ui-profile"
-PICOM_CONF = "/root/.config/picom.conf"
+DESK_USER = os.environ.get("DESK_USER", "")
+HOME = os.environ.get("HOME", "/root")
+PICOM_CONF = os.path.join(HOME, ".config", "picom.conf")
 
 SAMPLE_INTERVAL = 5.0
 BUSY_SAMPLES = 4          # 20s of sustained load before disabling effects
@@ -68,9 +70,18 @@ def start_picom() -> None:
         return
     if not os.path.exists(PICOM_CONF):
         return
+    cmd = ["picom", "--config", PICOM_CONF]
+    if DESK_USER:
+        # ui-guard runs as root; restart the compositor as the desktop user.
+        try:
+            import pwd
+            pw = pwd.getpwnam(DESK_USER)
+            cmd = ["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups"] + cmd
+        except (KeyError, ImportError):
+            pass
     try:
         subprocess.Popen(
-            ["picom", "--config", PICOM_CONF],
+            cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,

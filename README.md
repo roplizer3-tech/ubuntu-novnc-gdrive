@@ -87,6 +87,7 @@ Requirements for the browser: WebCodecs H.264 decoding (`VideoDecoder`) plus Web
 - Old Openbox/noVNC desktop launchers (pcmanfm/rofi/lxterminal) are removed on the first v5+ boot so desktop icons no longer open missing programs; Kali apps are in the Whisker menu.
 - `kali-linux-default` security toolset installed from Kali Rolling; `kali-tweaks` available in terminal/menu.
 - Keyboard input is character-based: the browser sends X11 keysyms from the user's own layout (English, Arabic, etc.); the agent presses the matching keycode (with shift-level handling) or types Unicode characters through a spare keycode, so Arabic text and symbols work without touching the server-side layout. `Ctrl+Alt+…` shortcuts and `Alt+Shift` layout toggling are delivered as real XTest key events.
+- **Real Linux user session:** the desktop runs as unprivileged `vdesk` (uid 1000, `/home/vdesk`, `sudo` available) with a standard session D-Bus at `/run/user/1000/bus`; Chromium/Electron start without `--no-sandbox` (the sandbox is used when the kernel allows it, otherwise the launchers add the flag transparently).
 - Unlocked default gnome-keyring for Secret Service apps; the vdesk agent owns the X11 CLIPBOARD/PRIMARY selections, so Ctrl+C/Ctrl+V sync directly between the browser and the desktop, and it keeps an 8-entry clipboard history (shown in the Clipboard panel with Copy / Paste).
 
 ## Troubleshooting a connection

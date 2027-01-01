@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
+# vdesk OS desktop session — runs as the unprivileged desktop user (vdesk),
+# started by start-vdesk.sh. Everything here is a normal XDG/X11 user session:
+# a session D-Bus at $XDG_RUNTIME_DIR/bus, the XFCE session, keyring, compositor.
 set -euo pipefail
 
 unset TELEGRAM_API_ID TELEGRAM_API_HASH TELEGRAM_SESSION TELEGRAM_CHAT TELEGRAM_TEST_DIR \
   VNC_PASSWORD BACKUP_NAME BACKUP_INTERVAL BACKUP_KEEP TAILSCALE_API_KEY TAILSCALE_AUTHKEY || true
 
 export DISPLAY="${DISPLAY:-:1}"
-export HOME=/root
-export USER=root
+export HOME="${HOME:-/home/vdesk}"
+export USER="${USER:-$(id -un)}"
+export LOGNAME="$USER"
 # Terminals (QTerminal, xfce4-terminal) need a valid $SHELL, otherwise QTerminal
-# falls back to /bin/sh; the real Kali XFCE session always uses bash.
+# falls back to /bin/sh; a normal Linux desktop session uses bash.
 export SHELL=/bin/bash
-export XDG_RUNTIME_DIR=/tmp/runtime-root
-mkdir -p "$XDG_RUNTIME_DIR" /root/.config /root/.cache /root/Desktop
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.config" "$HOME/.cache" "$HOME/Desktop"
 chmod 700 "$XDG_RUNTIME_DIR"
 
-# Original Kali Linux XFCE session
+# Normal Linux session environment
 export XDG_CURRENT_DESKTOP=XFCE
 export XDG_SESSION_DESKTOP=xfce
 export DESKTOP_SESSION=xfce
@@ -25,22 +29,49 @@ if [ -f /run/cproc/enabled ] && [ -f /system-init/lib/libcgroup_proc.so ]; then
   export LD_PRELOAD=/system-init/lib/libcgroup_proc.so
 fi
 
-# First Kali boot (or upgrade from pre-Kali images): remove managed overrides
-# from the old Openbox/Adwaita set so Kali XFCE's original theme, panel, menu
-# and wallpaper defaults apply. User files in /root are left intact.
-UI_STAMP="/root/.config/.novnc-ui-version"
+# Sandbox capability probe. Chromium/Electron need either unprivileged user
+# namespaces or the setuid sandbox (CAP_SYS_ADMIN). Unprivileged containers
+# block both, so the session records what is possible here and the app
+# launchers (chromium.d hook, Electron env, wrappers) adapt automatically:
+# apps start normally, with the sandbox when the kernel allows it.
+SANDBOX_MODE="none"
+if unshare --user true 2>/dev/null; then
+  SANDBOX_MODE="userns"
+else
+  CAPBND="$(awk '/^CapBnd:/ {print $2}' /proc/self/status 2>/dev/null || echo 0)"
+  if [ -n "$CAPBND" ] && [ $(( 0x$CAPBND & 0x200000 )) -ne 0 ]; then
+    SANDBOX_MODE="suid"
+  fi
+fi
+printf '%s\n' "$SANDBOX_MODE" > "$XDG_RUNTIME_DIR/sandbox-mode" 2>/dev/null || true
+if [ "$SANDBOX_MODE" = "none" ]; then
+  # Electron apps read this; Chromium uses /etc/chromium.d/50-vdesk-sandbox.
+  export ELECTRON_DISABLE_SANDBOX=1
+fi
+
+# Session D-Bus on the standard path ($XDG_RUNTIME_DIR/bus), like logind does
+# for a real user session. Stable across boots so tools (session keeper, apps)
+# can always find it.
+if [ ! -S "$XDG_RUNTIME_DIR/bus" ]; then
+  dbus-daemon --session --address="unix:path=$XDG_RUNTIME_DIR/bus" --fork --nopidfile >/dev/null 2>&1 || true
+fi
+if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+
+# First boot (or upgrade from old images): remove managed overrides from the
+# old Openbox/Adwaita set so the XFCE theme and wallpaper defaults apply.
+# User files are left intact.
+UI_STAMP="$HOME/.config/.novnc-ui-version"
 UI_VERSION="v6.0.0-vdesk"
 if [ "$(cat "$UI_STAMP" 2>/dev/null || true)" != "$UI_VERSION" ]; then
-  rm -rf /root/.config/openbox /root/.config/tint2 /root/.config/pcmanfm \
-         /root/.config/libfm /root/.config/rofi /root/.config/lxterminal
-  rm -f /root/.config/gtk-3.0/settings.ini /root/.config/gtk-4.0/settings.ini /root/.gtkrc-2.0
-  # Old managed launchers from the Openbox/noVNC image point at pcmanfm/rofi/
-  # lxterminal which are not installed on Kali; remove them (Kali apps live in
-  # the Whisker menu). User-created .desktop files are untouched.
-  rm -f /root/Desktop/files.desktop /root/Desktop/terminal.desktop \
-        /root/Desktop/port-router.desktop /root/Desktop/backup-now.desktop \
-        /root/Desktop/sys-status.desktop /root/Desktop/htop.desktop \
-        /root/Desktop/apps.desktop
+  rm -rf "$HOME/.config/openbox" "$HOME/.config/tint2" "$HOME/.config/pcmanfm" \
+         "$HOME/.config/libfm" "$HOME/.config/rofi" "$HOME/.config/lxterminal"
+  rm -f "$HOME/.config/gtk-3.0/settings.ini" "$HOME/.config/gtk-4.0/settings.ini" "$HOME/.gtkrc-2.0"
+  rm -f "$HOME/Desktop/files.desktop" "$HOME/Desktop/terminal.desktop" \
+        "$HOME/Desktop/port-router.desktop" "$HOME/Desktop/backup-now.desktop" \
+        "$HOME/Desktop/sys-status.desktop" "$HOME/Desktop/htop.desktop" \
+        "$HOME/Desktop/apps.desktop"
   printf '%s\n' "$UI_VERSION" > "$UI_STAMP"
   chmod 644 "$UI_STAMP"
 fi
@@ -49,35 +80,34 @@ fi
 setxkbmap -layout "us,ara" -option "grp:alt_shift_toggle" || true
 
 # The vdesk agent owns the X11 CLIPBOARD/PRIMARY selections itself (it serves
-# SelectionRequest directly), so Ctrl+C/Ctrl+V in the browser sync both ways
-# without autocutsel fighting over selection ownership.
+# SelectionRequest directly), so Ctrl+C/Ctrl+V in the browser sync both ways.
 
-# Fallback root background until xfdesktop paints the Kali wallpaper
+# Fallback background until xfdesktop paints the wallpaper
 xsetroot -solid "#0b0b12" || true
 
 # Standard user directories so XFCE/Thunar dialogs have sane defaults
-mkdir -p /root/Desktop /root/Downloads /root/Templates /root/Public \
-         /root/Documents /root/Music /root/Pictures /root/Videos 2>/dev/null || true
+mkdir -p "$HOME/Desktop" "$HOME/Downloads" "$HOME/Templates" "$HOME/Public" \
+         "$HOME/Documents" "$HOME/Music" "$HOME/Pictures" "$HOME/Videos" 2>/dev/null || true
 
 # Disable X11 blanking/DPMS and the screensaver autostart: remote vdesk
 # sessions must never blank or lock the desktop while a client is away.
 xset s off || true
 xset -dpms || true
-mkdir -p /root/.config/autostart
-cat > /root/.config/autostart/xfce4-screensaver.desktop <<'EOF'
+mkdir -p "$HOME/.config/autostart"
+cat > "$HOME/.config/autostart/xfce4-screensaver.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Xfce Screensaver
 Exec=xfce4-screensaver
 Hidden=true
 EOF
-chmod 644 /root/.config/autostart/xfce4-screensaver.desktop
+chmod 644 "$HOME/.config/autostart/xfce4-screensaver.desktop"
 
 # Seed an unlocked default keyring for libsecret / Electron / Tauri apps
-mkdir -p /root/.local/share/keyrings
-if [ ! -f /root/.local/share/keyrings/default ]; then
-  printf 'Default_keyring' > /root/.local/share/keyrings/default
-  cat > /root/.local/share/keyrings/Default_keyring.keyring <<'EOF'
+mkdir -p "$HOME/.local/share/keyrings"
+if [ ! -f "$HOME/.local/share/keyrings/default" ]; then
+  printf 'Default_keyring' > "$HOME/.local/share/keyrings/default"
+  cat > "$HOME/.local/share/keyrings/Default_keyring.keyring" <<'EOF'
 [keyring]
 display-name=Default keyring
 ctime=0
@@ -85,69 +115,57 @@ mtime=0
 lock-on-idle=false
 lock-after=false
 EOF
-  chmod 700 /root/.local/share/keyrings
-  chmod 600 /root/.local/share/keyrings/default /root/.local/share/keyrings/Default_keyring.keyring
+  chmod 700 "$HOME/.local/share/keyrings"
+  chmod 600 "$HOME/.local/share/keyrings/default" "$HOME/.local/share/keyrings/Default_keyring.keyring"
 fi
 
-# Launch the Kali XFCE desktop session (with unlocked keyring, no screen lock)
-exec dbus-launch --exit-with-session bash -c '
-  export NO_AT_BRIDGE=1
-  unset GTK_MODULES || true
-  eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true
-  printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true
-  export GNOME_KEYRING_CONTROL
+export NO_AT_BRIDGE=1
+unset GTK_MODULES || true
+eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" || true
+printf "\n" | gnome-keyring-daemon --unlock >/dev/null 2>&1 || true
+export GNOME_KEYRING_CONTROL
 
-  # Keep vdesk remote sessions awake (xfce4-screensaver + power manager + X).
-  xset s off >/dev/null 2>&1 || true
-  xset -dpms >/dev/null 2>&1 || true
-  xfconf-query -c xfce4-screensaver -p /saver/enabled -n -t bool -s false >/dev/null 2>&1 || true
-  xfconf-query -c xfce4-screensaver -p /lock/enabled -n -t bool -s false >/dev/null 2>&1 || true
-  # Software compositing in xfwm4 wastes CPU on a 2-vCPU vdesk container.
-  xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false >/dev/null 2>&1 || true
-  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-enabled -n -t bool -s false >/dev/null 2>&1 || true
-  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/blank-on-ac -n -t int -s 0 >/dev/null 2>&1 || true
-  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-off -n -t int -s 0 >/dev/null 2>&1 || true
-  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-sleep -n -t int -s 0 >/dev/null 2>&1 || true
+# Keep remote sessions awake (screensaver + power manager + X).
+xset s off >/dev/null 2>&1 || true
+xset -dpms >/dev/null 2>&1 || true
+xfconf-query -c xfce4-screensaver -p /saver/enabled -n -t bool -s false >/dev/null 2>&1 || true
+xfconf-query -c xfce4-screensaver -p /lock/enabled -n -t bool -s false >/dev/null 2>&1 || true
+# Software compositing in xfwm4 wastes CPU on a 2-vCPU vdesk container.
+xfconf-query -c xfwm4 -p /general/use-compositing -n -t bool -s false >/dev/null 2>&1 || true
+xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false >/dev/null 2>&1 || true
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-enabled -n -t bool -s false >/dev/null 2>&1 || true
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/blank-on-ac -n -t int -s 0 >/dev/null 2>&1 || true
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-off -n -t int -s 0 >/dev/null 2>&1 || true
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-sleep -n -t int -s 0 >/dev/null 2>&1 || true
 
-  # Original Kali XFCE default wallpaper. The Xvfb RandR output is named "screen"
-  # (xfdesktop key "monitorscreen"); also cover VNC-0 (KasmVNC era) and generic
-  # monitor0 names so the Kali cubes wallpaper always applies.
-  WALLPAPER=""
-  for cand in /usr/share/backgrounds/miserable/desinight.png /usr/share/backgrounds/miserable/wave.png /usr/share/backgrounds/kali-16x9/default; do
-    [ -e "$cand" ] && { WALLPAPER="$cand"; break; }
-  done
-  if [ -n "$WALLPAPER" ]; then
-    for mon in monitorscreen monitorVNC-0 monitor0; do
-      for ws in 0 1 2 3; do
-        xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/last-image" -n -t string -s "$WALLPAPER" >/dev/null 2>&1 || true
-        xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true
-        xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-show" -n -t bool -s true >/dev/null 2>&1 || true
-      done
-      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-path" -n -t string -s "$WALLPAPER" >/dev/null 2>&1 || true
-      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true
-      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-show" -n -t bool -s true >/dev/null 2>&1 || true
+# Wallpaper. The Xvfb RandR output is named "screen" (xfdesktop key
+# "monitorscreen"); also cover legacy monitor names.
+WALLPAPER=""
+for cand in /usr/share/backgrounds/miserable/desinight.png /usr/share/backgrounds/miserable/wave.png /usr/share/backgrounds/kali-16x9/default; do
+  [ -e "$cand" ] && { WALLPAPER="$cand"; break; }
+done
+if [ -n "$WALLPAPER" ]; then
+  for mon in monitorscreen monitorVNC-0 monitor0; do
+    for ws in 0 1 2 3; do
+      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/last-image" -n -t string -s "$WALLPAPER" >/dev/null 2>&1 || true
+      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true
+      xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/workspace${ws}/image-show" -n -t bool -s true >/dev/null 2>&1 || true
     done
-  fi
+    xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-path" -n -t string -s "$WALLPAPER" >/dev/null 2>&1 || true
+    xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-style" -n -t int -s 5 >/dev/null 2>&1 || true
+    xfconf-query -c xfce4-desktop -p "/backdrop/screen0/${mon}/image-show" -n -t bool -s true >/dev/null 2>&1 || true
+  done
+fi
 
-  # Miserable_Xfce look: theme files, xfconf settings, compositor, perf guard.
-  if [ -x /system-init/scripts/apply-miserable-ui.sh ]; then
-    /system-init/scripts/apply-miserable-ui.sh files >/dev/null 2>&1 || true
-    /system-init/scripts/apply-miserable-ui.sh settings >/dev/null 2>&1 || true
-  fi
-  if command -v picom >/dev/null 2>&1 && [ -f /root/.config/picom.conf ]; then
-    picom --config /root/.config/picom.conf >/dev/null 2>&1 &
-  fi
-  if [ -f /system-init/scripts/ui-guard.py ]; then
-    python3 /system-init/scripts/ui-guard.py >/dev/null 2>&1 &
-  fi
+# Miserable_Xfce look: theme files, xfconf settings, compositor.
+if [ -x /system-init/scripts/apply-miserable-ui.sh ]; then
+  /system-init/scripts/apply-miserable-ui.sh files >/dev/null 2>&1 || true
+  /system-init/scripts/apply-miserable-ui.sh settings >/dev/null 2>&1 || true
+fi
+if command -v picom >/dev/null 2>&1 && [ -f "$HOME/.config/picom.conf" ]; then
+  picom --config "$HOME/.config/picom.conf" >/dev/null 2>&1 &
+fi
 
-  # Live session keeper: snapshots open apps + running units to /persist and
-  # restores them after a restart (browsers reopen their tabs via their own
-  # session restore).
-  if [ -f /system-init/scripts/session-keeper.py ]; then
-    python3 /system-init/scripts/session-keeper.py --daemon >>/run/session-keeper.out 2>&1 &
-    python3 /system-init/scripts/session-keeper.py --restore >>/run/session-keeper.out 2>&1 &
-  fi
-
-  exec startxfce4
-'
+# A normal XFCE session. ui-guard and session-keeper are started as root by
+# start-vdesk.sh (they manage units and relaunch apps as this user).
+exec startxfce4

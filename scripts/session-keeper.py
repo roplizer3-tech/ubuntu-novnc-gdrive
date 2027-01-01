@@ -7,7 +7,8 @@ display (command line, working directory, geometry, workspace) plus the active
 systemd units into /persist/session, and on the next boot relaunches them.
 
 Browsers reopen their own tabs: Chromium is relaunched with
---restore-last-session and its profile lives in /root/.config (persisted).
+--restore-last-session and its profile lives in the desktop user's home
+(persisted on /persist).
 
 Modes:
   --daemon    snapshot every few seconds (and on SIGTERM)
@@ -31,6 +32,7 @@ SNAPSHOT_PATH = os.path.join(SESSION_DIR, "session.json")
 DISPLAY = os.environ.get("DISPLAY", ":1")
 WMCTRL = os.environ.get("WMCTRL_BIN", "wmctrl")
 SYSTEMCTL = "/system-init/bin/systemctl"
+DESK_USER = os.environ.get("DESK_USER", "")
 PIDFILE = "/run/session-keeper.pid"
 RESTORE_FLAG = "/run/session-restore-done"
 SNAPSHOT_INTERVAL = float(os.environ.get("SESSION_SNAPSHOT_INTERVAL", "5"))
@@ -73,8 +75,34 @@ def log(message: str) -> None:
 def _env(display: str | None = None) -> dict:
     env = dict(os.environ)
     env["DISPLAY"] = display or os.environ.get("DISPLAY", DISPLAY)
-    env.setdefault("XDG_RUNTIME_DIR", "/tmp/runtime-root")
+    env.setdefault("XDG_RUNTIME_DIR", "/run/user/1000")
+    # Match the session's sandbox capability so relaunched Electron apps start
+    # exactly like they do from the desktop menu.
+    try:
+        mode_file = os.path.join(env["XDG_RUNTIME_DIR"], "sandbox-mode")
+        with open(mode_file, "r", encoding="utf-8") as fh:
+            if fh.read().strip() == "none":
+                env["ELECTRON_DISABLE_SANDBOX"] = "1"
+    except OSError:
+        pass
     return env
+
+
+def _desk_ids() -> tuple[int, int, list[int]] | None:
+    """uid/gid/groups of the desktop user when the keeper runs as root."""
+    if not DESK_USER:
+        return None
+    try:
+        import pwd
+        import grp
+        pw = pwd.getpwnam(DESK_USER)
+        gids = {pw.pw_gid}
+        for g in grp.getgrall():
+            if DESK_USER in g.gr_mem:
+                gids.add(g.gr_gid)
+        return pw.pw_uid, pw.pw_gid, sorted(gids)
+    except (KeyError, ImportError):
+        return None
 
 
 def _run(cmd: list[str], timeout: float = 5.0, env: dict | None = None) -> tuple[int, str]:
@@ -267,7 +295,7 @@ def collect_units() -> list[dict]:
     out: list[dict] = []
     for user_mode in (False, True):
         try:
-            units = shim.list_all_units(user_mode=user_mode, home="/root")
+            units = shim.list_all_units(user_mode=user_mode, home=os.environ.get("HOME", "/root"))
         except Exception:
             continue
         for unit in units:
@@ -308,7 +336,7 @@ def unit_is_enabled(unit: str, user_mode: bool) -> bool:
     shim = _load_shim()
     if shim is not None:
         try:
-            return bool(shim.is_unit_enabled(unit, user_mode=user_mode, home="/root"))
+            return bool(shim.is_unit_enabled(unit, user_mode=user_mode, home=os.environ.get("HOME", "/root")))
         except Exception:
             return False
     cmd = [SYSTEMCTL] + (["--user"] if user_mode else []) + ["is-enabled", unit]
@@ -498,12 +526,21 @@ def _restore(display: str | None = None) -> int:
         cwd = entry.get("cwd") or None
         if cwd and not os.path.isdir(cwd):
             cwd = None
+        ids = _desk_ids()
         try:
-            proc = subprocess.Popen(
-                cmd, cwd=cwd, env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True,
-            )
+            if ids is not None:
+                uid, gid, gids = ids
+                proc = subprocess.Popen(
+                    cmd, cwd=cwd, env=env, user=uid, group=gid, extra_groups=gids,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True,
+                )
+            else:
+                proc = subprocess.Popen(
+                    cmd, cwd=cwd, env=env,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True,
+                )
         except OSError as exc:
             log(f"restore: launch failed {' '.join(cmd)}: {exc}")
             continue

@@ -5,6 +5,8 @@ After=local-fs.target
 [Service]
 Type=simple
 Environment=DESK_BRIDGE_ACCEL=1
+Environment=HOME=/home/vdesk
+Environment=DESK_BRIDGE_DEFAULT_DIR=/home/vdesk/Desktop
 ExecStart=/usr/bin/python3 /system-init/gateway/desk_bridge.py
 Restart=always
 RestartSec=2

@@ -3,6 +3,14 @@
 Current release: **v6.0.0-vdesk** (December 2026)
 Scope: the three apps `ubuntu-desk-3`, `ubuntu-desk-4`, `ubuntu-desk-5` in project `roplizerdarkll` (image `ghcr.io/roplizer3-tech/ubuntu-novnc-gdrive`). The standalone fourth app is out of scope.
 
+## 0. v9.0.0-light — Real Linux desktop user (vdesk OS), sandbox fix without --no-sandbox, distro identity (delivered)
+
+- **Unprivileged desktop user (uid 1000):** the XFCE session, apps and browsers now run as `vdesk` (home `/home/vdesk`, persisted) with `sudo` (NOPASSWD), a standard session D-Bus at `/run/user/1000/bus` and root kept only for system services (Xvfb, agent, nginx, bridge, keeper). Existing `/root` desktop files and configs are copied once on first boot (`migrate-v9.sh`); the Files panel now opens `/home/vdesk/Desktop` (bridge default dir).
+- **Sandbox without `--no-sandbox`:** at login the session probes whether the kernel can sandbox (`unshare --user` or `CAP_SYS_ADMIN` for the SUID helper) and writes `$XDG_RUNTIME_DIR/sandbox-mode`. `vdesk-sandbox.service` keeps every `chrome-sandbox` helper root:root 4755, ships `/etc/chromium.d/50-vdesk-sandbox`, wraps Chrome/Edge/Brave launchers (`<bin>.vdesk-real`) and Electron gets `ELECTRON_DISABLE_SANDBOX=1` only when sandboxing is impossible. On hosts that allow sandboxing nothing is disabled; on unprivileged containers apps start normally with no flags from the user.
+- **Session keeper / ui-guard:** keeper runs as root but relaunches apps as `vdesk` (`subprocess` user/group) with the current session bus and sandbox env; ui-guard restarts picom as `vdesk`; start-vdesk launches the session with `setpriv` and starts keeper/ui-guard as root helpers.
+- **Distribution identity:** `/etc/os-release` reports "vdesk OS 9.0 (Debian 13 base)", `vdesk` sudoers entry, standard user directories, migration marker.
+- **CI:** smoke verifies the user, session bus, sandbox unit and user-owned home; session restore starts the terminal as vdesk; new **Sandbox test** installs Debian Chromium and launches it as vdesk without `--no-sandbox` (`SANDBOX_OK`).
+
 ## 0. v8.0.0-light — Radical UI overhaul, clipboard history, VDS2 flow control, chunked file transfer (delivered)
 
 - **New UI ("midnight glass"):** floating top bar with a connection-quality pill (Excellent/Good/Fair/Poor + RTT), live stat chips, a bottom dock (Clipboard / Files / Settings / Fullscreen), glass side panel, redesigned login page, responsive bottom-sheet layout on phones, fullscreen auto-hide, toasts and a **command palette** (`Ctrl+K`) for navigation, quality presets, clipboard-history paste, diagnostics copy and reconnect.

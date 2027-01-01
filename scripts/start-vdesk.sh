@@ -47,17 +47,33 @@ VDESK_THREADS="${VDESK_THREADS:-2}"
 VDESK_KEYINT="${VDESK_KEYINT:-0}"
 VDESK_PORT="${VDESK_PORT:-6090}"
 
+# The desktop session runs as an unprivileged user (uid 1000) so applications
+# behave like on a real Linux install: Chromium/Electron keep their sandbox,
+# apps write to their own home, and sudo is available when root is needed.
+VDESK_USER="${VDESK_USER:-vdesk}"
+VDESK_HOME="/home/${VDESK_USER}"
+if ! id "$VDESK_USER" >/dev/null 2>&1; then
+  echo "[vdesk] ERROR: desktop user '${VDESK_USER}' does not exist" >&2
+  exit 1
+fi
+VDESK_UID="$(id -u "$VDESK_USER")"
+VDESK_GID="$(id -g "$VDESK_USER")"
+RUNTIME_DIR="/run/user/${VDESK_UID}"
+
 DISPLAY_NUM="${VDESK_DISPLAY:-:1}"
 export HOME=/root
-mkdir -p /root/.vnc /tmp/.X11-unix
+mkdir -p /root/.vnc /tmp/.X11-unix "$VDESK_HOME/.vnc" "$VDESK_HOME/Desktop" "$VDESK_HOME/.config" "$VDESK_HOME/.cache" "$RUNTIME_DIR"
 chmod 1777 /tmp/.X11-unix
+chown "$VDESK_UID:$VDESK_GID" "$RUNTIME_DIR" "$VDESK_HOME"
+chmod 700 "$RUNTIME_DIR"
 
 # Refresh the session startup script from the image on every boot.
-install -m 0755 /system-init/scripts/xstartup /root/.vnc/xstartup
+install -m 0755 -o "$VDESK_UID" -g "$VDESK_GID" /system-init/scripts/xstartup "$VDESK_HOME/.vnc/xstartup"
 
 # Clean up leftovers from a previous (crashed) instance.
 pkill -x vdesk-agent 2>/dev/null || true
 pkill -x Xvfb 2>/dev/null || true
+pkill -u "$VDESK_USER" 2>/dev/null || true
 sleep 0.2
 DISP_NUM="${DISPLAY_NUM#:}"
 DISP_NUM="${DISP_NUM%%.*}"
@@ -66,10 +82,13 @@ rm -f "/tmp/.X${DISP_NUM}-lock" "/tmp/.X11-unix/X${DISP_NUM}" 2>/dev/null || tru
 XVFB_PID=""
 SESSION_PID=""
 AGENT_PID=""
+KEEPER_PIDS=""
 cleanup() {
   trap - EXIT TERM INT
   if [ -n "$AGENT_PID" ]; then kill "$AGENT_PID" 2>/dev/null || true; fi
+  for kp in $KEEPER_PIDS; do kill "$kp" 2>/dev/null || true; done
   if [ -n "$SESSION_PID" ]; then kill "$SESSION_PID" 2>/dev/null || true; fi
+  pkill -u "$VDESK_USER" 2>/dev/null || true
   if [ -n "$XVFB_PID" ]; then kill "$XVFB_PID" 2>/dev/null || true; fi
   wait 2>/dev/null || true
 }
@@ -98,10 +117,30 @@ if [ "$X_OK" != "1" ]; then
   exit 1
 fi
 
-echo "[vdesk] starting XFCE session"
-DISPLAY="$DISPLAY_NUM" /root/.vnc/xstartup &
+echo "[vdesk] starting XFCE session as ${VDESK_USER} (uid ${VDESK_UID})"
+setsid setpriv --reuid="$VDESK_UID" --regid="$VDESK_GID" --init-groups env \
+  HOME="$VDESK_HOME" USER="$VDESK_USER" LOGNAME="$VDESK_USER" SHELL=/bin/bash \
+  DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUNTIME_DIR" XDG_SESSION_TYPE=x11 \
+  LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+  "$VDESK_HOME/.vnc/xstartup" &
 SESSION_PID=$!
 sleep 1
+
+# Root-side desktop helpers: session keeper (snapshots windows/units, relaunches
+# apps as the desktop user) and the compositor performance guard.
+KEEPER_ENV=(HOME="$VDESK_HOME" DESK_USER="$VDESK_USER" DISPLAY="$DISPLAY_NUM" \
+  XDG_RUNTIME_DIR="$RUNTIME_DIR" DBUS_SESSION_BUS_ADDRESS="unix:path=${RUNTIME_DIR}/bus")
+if [ -f /system-init/scripts/session-keeper.py ]; then
+  env "${KEEPER_ENV[@]}" python3 /system-init/scripts/session-keeper.py --daemon >>/run/session-keeper.out 2>&1 &
+  KEEPER_PIDS="$KEEPER_PIDS $!"
+  env "${KEEPER_ENV[@]}" python3 /system-init/scripts/session-keeper.py --restore >>/run/session-keeper.out 2>&1 &
+  KEEPER_PIDS="$KEEPER_PIDS $!"
+fi
+if [ -f /system-init/scripts/ui-guard.py ]; then
+  env HOME="$VDESK_HOME" DESK_USER="$VDESK_USER" DISPLAY="$DISPLAY_NUM" \
+    XDG_RUNTIME_DIR="$RUNTIME_DIR" python3 /system-init/scripts/ui-guard.py >>/run/ui-guard.out 2>&1 &
+  KEEPER_PIDS="$KEEPER_PIDS $!"
+fi
 
 echo "[vdesk] starting vdesk-agent on 127.0.0.1:${VDESK_PORT}"
 /system-init/bin/vdesk-agent \

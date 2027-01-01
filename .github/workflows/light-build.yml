@@ -64,21 +64,29 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             for i in $(seq 1 40); do pgrep -x xfwm4 >/dev/null && pgrep -x xfce4-panel >/dev/null && break; sleep 2; done
-            [ "$(cat /system-init/.image_version)" = "v8.0.0-light" ]
+            [ "$(cat /system-init/.image_version)" = "v9.0.0-light" ]
             for svc in vdesk gateway-nginx desktop-auth port-gateway; do
               systemctl is-active "$svc.service" | grep -q active
             done
             pgrep -x Xvfb
             pgrep -x vdesk-agent
-            pgrep -x xfwm4
-            pgrep -x xfce4-panel
+            # v9: the desktop session runs as the unprivileged vdesk user
+            id vdesk
+            pgrep -u vdesk -x xfwm4
+            pgrep -u vdesk -x xfce4-panel
+            setpriv --reuid=1000 --regid=1000 --init-groups sudo -n true
+            test -S /run/user/1000/bus
+            test "$(stat -c %U /home/vdesk/Desktop)" = "vdesk"
+            test -f /home/vdesk/.config/picom.conf
+            grep -q "vdesk OS" /etc/os-release
+            systemctl is-active vdesk-sandbox.service | grep -q active
+            test -x /system-init/scripts/sandbox-fixer.py
             curl -sf http://127.0.0.1:6090/healthz | grep -q "\"ok\":true"
             systemctl is-enabled telegram-backup.service >/dev/null 2>&1 && exit 1 || true
-            test -f /root/.config/picom.conf
             test -d /usr/share/themes/cirkles
             test -d /usr/share/themes/Lavanda-Dark-Compact-Tokyonight
             test -d /usr/share/icons/Fluent-dark
-            grep -q "Lavanda-Dark-Compact-Tokyonight" /root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
+            grep -q "Lavanda-Dark-Compact-Tokyonight" /home/vdesk/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
             pgrep -x picom
             test -x /system-init/bin/tailscaled
             test -x /system-init/bin/tailscale
@@ -87,7 +95,7 @@ jobs:
             systemctl is-active desk-bridge.service | grep -q active
             curl -sf http://127.0.0.1:6095/healthz | grep -q "\"ok\":true"
             test -f /usr/share/backgrounds/miserable/desinight.png
-            grep -q "desinight.png" /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+            grep -q "desinight.png" /home/vdesk/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
             test -L /usr && test -L /var && test -L /tmp && test -L /root && test -L /opt && test -L /srv
             test ! -L /etc
             systemctl is-active etc-persist.service | grep -q active
@@ -95,6 +103,29 @@ jobs:
           '
           docker exec ci-light bash -c 'grep -q "^BACKUP_ENABLED=.false.$" /run/secrets/telegram.env'
           docker logs ci-light | tail -20
+
+      - name: Sandbox test (Chromium as vdesk, WITHOUT --no-sandbox)
+        run: |
+          set -euo pipefail
+          docker exec ci-light bash -c '
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium >/dev/null
+            # The session probe recorded whether this container can sandbox.
+            test -f /run/user/1000/sandbox-mode
+            echo "sandbox-mode=$(cat /run/user/1000/sandbox-mode)"
+            test -f /etc/chromium.d/50-vdesk-sandbox
+            # Start Chromium the way a user does: no --no-sandbox on the command line.
+            timeout 90 setpriv --reuid=1000 --regid=1000 --init-groups \
+              env HOME=/home/vdesk XDG_RUNTIME_DIR=/run/user/1000 \
+              chromium --headless=new --disable-gpu --no-first-run --disable-dev-shm-usage \
+              --user-data-dir=/home/vdesk/.cache/ci-chrome --dump-dom about:blank \
+              > /tmp/chrome-dom.txt 2>/tmp/chrome-err.txt || { echo "chromium failed:"; tail -30 /tmp/chrome-err.txt; exit 1; }
+            grep -q "<html" /tmp/chrome-dom.txt
+            ! grep -qi "No usable sandbox" /tmp/chrome-err.txt
+            ! grep -qi "Running as root without --no-sandbox" /tmp/chrome-err.txt
+            echo SANDBOX_OK
+          '
 
       - name: Persistence test (volume across restart)
         run: |
@@ -151,10 +182,14 @@ jobs:
           docker exec ci-light bash -c '
             set -e
             pgrep -f "session-keeper.py --daemon" >/dev/null
-            DISPLAY=:1 XDG_RUNTIME_DIR=/tmp/runtime-root setsid xfce4-terminal --working-directory=/root </dev/null >/dev/null 2>&1 &
+            setpriv --reuid=1000 --regid=1000 --init-groups env HOME=/home/vdesk DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/1000 \
+              DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus setsid xfce4-terminal --working-directory=/home/vdesk \
+              </dev/null >/dev/null 2>&1 &
             sleep 6
             DISPLAY=:1 wmctrl -l -G -p || true
-            DISPLAY=:1 python3 /system-init/scripts/session-keeper.py --snapshot
+            HOME=/home/vdesk DESK_USER=vdesk DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/1000 \
+              DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+              python3 /system-init/scripts/session-keeper.py --snapshot
             test -f /persist/session/session.json
             grep -q "xfce4-terminal" /persist/session/session.json
             cat /persist/session/session.json
@@ -174,8 +209,8 @@ jobs:
           fi
           docker exec ci-light bash -c '
             set -e
-            for i in $(seq 1 45); do pgrep -x xfce4-terminal >/dev/null && break; sleep 2; done
-            if ! pgrep -x xfce4-terminal >/dev/null; then
+            for i in $(seq 1 45); do pgrep -u vdesk -x xfce4-terminal >/dev/null && break; sleep 2; done
+            if ! pgrep -u vdesk -x xfce4-terminal >/dev/null; then
               echo "ERROR: terminal was not restored"
               echo "--- session.json ---"; cat /persist/session/session.json || true
               echo "--- session-keeper.log ---"; cat /persist/session/session-keeper.log || true
@@ -184,14 +219,16 @@ jobs:
               echo "--- wmctrl ---"; DISPLAY=:1 wmctrl -l -G -p || true
               echo "--- ps tree ---"; ps -eo pid,ppid,stat,comm,args | head -50 || true
               echo "--- manual restore ---"
-              printf '{"version":1,"windows":[{"pid":1,"cmdline":["xfce4-terminal","--working-directory=/root"],"cwd":"/","env":{},"desktop":0,"x":10,"y":10,"w":600,"h":400,"title":"T"}],"units":[]}' > /persist/session/session.json
-              DISPLAY=:1 timeout 30 python3 /system-init/scripts/session-keeper.py --restore; echo "manual_rc=$?"
+              printf '{"version":1,"windows":[{"pid":1,"cmdline":["xfce4-terminal","--working-directory=/home/vdesk"],"cwd":"/home/vdesk","env":{},"desktop":0,"x":10,"y":10,"w":600,"h":400,"title":"T"}],"units":[]}' > /persist/session/session.json
+              HOME=/home/vdesk DESK_USER=vdesk DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/1000 \
+                DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+                timeout 30 python3 /system-init/scripts/session-keeper.py --restore; echo "manual_rc=$?"
               sleep 3
               pgrep -af xfce4-terminal || true
               cat /persist/session/session-keeper.log || true
               exit 1
             fi
-            pgrep -x xfce4-terminal
+            pgrep -u vdesk -x xfce4-terminal
             DISPLAY=:1 python3 /system-init/scripts/session-keeper.py --status || true
             echo SESSION_RESTORE_OK
           '

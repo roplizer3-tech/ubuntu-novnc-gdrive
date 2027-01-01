@@ -256,7 +256,13 @@ fi
 while IFS=: read -r gname _ gid _; do
   [ -z "${gname:-}" ] && continue
   if ! getent group "$gname" >/dev/null 2>&1; then
-    groupadd -r "$gname" 2>/dev/null || true
+    # Regular desktop groups keep their uid/gid (vdesk = 1000); system groups
+    # get a system gid.
+    if [ "${gid:-0}" -ge 1000 ] 2>/dev/null; then
+      groupadd -g "$gid" "$gname" 2>/dev/null || groupadd "$gname" 2>/dev/null || true
+    else
+      groupadd -r "$gname" 2>/dev/null || true
+    fi
   fi
 done < /run/base-etc/group
 
@@ -264,7 +270,14 @@ while IFS=: read -r uname _ uid gid _ uhome ushell; do
   [ -z "${uname:-}" ] && continue
   if ! getent passwd "$uname" >/dev/null 2>&1; then
     gname="$(awk -F: -v g="$gid" '$3==g {print $1; exit}' /run/base-etc/group)"
-    if [ -n "$gname" ] && getent group "$gname" >/dev/null 2>&1; then
+    if [ "${uid:-0}" -ge 1000 ] 2>/dev/null; then
+      # Real login user (vdesk): keep uid/gid/home/shell and create the home.
+      if [ -n "$gname" ] && getent group "$gname" >/dev/null 2>&1; then
+        useradd -m -u "$uid" -g "$gname" -d "${uhome:-/home/$uname}" -s "${ushell:-/bin/bash}" "$uname" 2>/dev/null || true
+      else
+        useradd -m -u "$uid" -d "${uhome:-/home/$uname}" -s "${ushell:-/bin/bash}" "$uname" 2>/dev/null || true
+      fi
+    elif [ -n "$gname" ] && getent group "$gname" >/dev/null 2>&1; then
       useradd -r -g "$gname" -d "${uhome:-/nonexistent}" -s "${ushell:-/usr/sbin/nologin}" -M "$uname" 2>/dev/null || true
     else
       useradd -r -d "${uhome:-/nonexistent}" -s "${ushell:-/usr/sbin/nologin}" -M "$uname" 2>/dev/null || true
@@ -272,6 +285,12 @@ while IFS=: read -r uname _ uid gid _ uhome ushell; do
   fi
 done < /run/base-etc/passwd
 rm -rf /run/base-etc
+
+# v9: give the desktop its own unprivileged user and migrate the old /root
+# desktop data once (see scripts/migrate-v9.sh).
+if [ -x /system-init/scripts/migrate-v9.sh ]; then
+  /system-init/scripts/migrate-v9.sh || true
+fi
 
 # Guard against orphaned entries in dpkg statoverride
 if [ -f /var/lib/dpkg/statoverride ]; then
@@ -397,7 +416,8 @@ done
 # 6b. Apply the Miserable_Xfce look (config files + xfconf channels) before the
 # session starts, so xfconfd loads the theme settings on first run.
 if [ -x /system-init/scripts/apply-miserable-ui.sh ]; then
-  /system-init/scripts/apply-miserable-ui.sh files >/dev/null 2>&1 || true
+  VDESK_HOME=/home/vdesk HOME=/home/vdesk /system-init/scripts/apply-miserable-ui.sh files >/dev/null 2>&1 || true
+  chown -R vdesk:vdesk /home/vdesk 2>/dev/null || true
 fi
 
 # Persist every /etc change the entrypoint itself made during boot, then keep
@@ -413,7 +433,7 @@ sleep 1
 if [ "$SAME_FS" != "true" ]; then
   /system-init/bin/systemctl start etc-persist.service || true
 fi
-START_UNITS="vdesk.service desktop-auth.service port-gateway.service desk-bridge.service gateway-nginx.service tailscale.service"
+START_UNITS="vdesk.service vdesk-sandbox.service desktop-auth.service port-gateway.service desk-bridge.service gateway-nginx.service tailscale.service"
 if [ "$BACKUP_ENABLED_EFFECTIVE" = "true" ]; then
   START_UNITS="$START_UNITS telegram-backup.service"
 else
@@ -448,7 +468,8 @@ cleanup() {
     kill "$WATCHDOG_PID" 2>/dev/null || true
   fi
   if [ -x /system-init/scripts/session-keeper.py ] && [ -S /tmp/.X11-unix/X1 ]; then
-    DISPLAY=:1 XDG_RUNTIME_DIR=/tmp/runtime-root \
+    HOME=/home/vdesk DESK_USER=vdesk DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/1000 \
+      DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
       python3 /system-init/scripts/session-keeper.py --snapshot >/dev/null 2>&1 || true
   fi
   if [ "${BACKUP_ENABLED_EFFECTIVE:-true}" = "true" ]; then
